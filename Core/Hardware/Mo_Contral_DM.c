@@ -190,6 +190,28 @@ void DM_Enable_Motor(uint8_t can_ch, uint16_t can_id)
     DM_Motor_Enable(can_ch, can_id, DM_ENC_2E);
 }
 
+/* 失能电机：输出关闭，轴自由，可手动扳动 */
+void DM_Disable_Motor(uint8_t can_ch, uint16_t can_id)
+{
+    FDCAN_HandleTypeDef *h = DM_Handle(can_ch);
+    if (h == 0) return;
+
+    const DM_Protocol_t *p = DM_Get_Protocol(DM_ENC_2E);
+    uint8_t buf[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, p->cmd_disable };
+    fdcanx_send_data(h, can_id, buf, 8);
+}
+
+/* 把当前机械位置写为电机零点（掉电保存，之后反馈以此为零） */
+void DM_Set_Zero(uint8_t can_ch, uint16_t can_id)
+{
+    FDCAN_HandleTypeDef *h = DM_Handle(can_ch);
+    if (h == 0) return;
+
+    const DM_Protocol_t *p = DM_Get_Protocol(DM_ENC_2E);
+    uint8_t buf[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, p->cmd_set_zero };
+    fdcanx_send_data(h, can_id, buf, 8);
+}
+
 /* ==================== 配置 ==================== */
 /* 【配置函数】初始化一个电机槽位 */
 void DM_Mo_Setting_Init(uint8_t can_ch, uint8_t idx, Mo_DM_Type type, DM_Encoder_Type enc,
@@ -348,7 +370,11 @@ float DM_Pos_MultiTurn_Deg(uint8_t id, uint8_t can_ch)
 }
 
 /* ==================== 周期任务：轨迹斜坡 + 打包发送 ==================== */
-/* 斜坡一步：目标角按 v_lim 匀速逼近，输出 p_des / v_des（rad、rad/s）。
+/* 梯形加减速度（deg/s²）= 斜坡速度 v_lim(deg/s) × 本系数。
+ * 取 1.0 表示「用 1 秒从 0 加到 v_lim」；想更柔和就调小，更激进就调大。 */
+#define DM_TRAJ_ACCEL_RATIO  1.0f
+
+/* 斜坡一步：目标角按梯形（加速-匀速-减速）逼近，输出 p_des / v_des（rad、rad/s）。
  * MIT 的 p_des 只有 ±p_max 的表示范围，超出就截断并清零 v_des（否则会一直顶着）。 */
 static void DM_Traj_Step(DM_Mo_Data *m, float dt, float *p_des, float *v_des)
 {
@@ -357,6 +383,13 @@ static void DM_Traj_Step(DM_Mo_Data *m, float dt, float *p_des, float *v_des)
 
     float step = st->Pos.OutMax * dt;          /* 本周期最多走多少度 */
     float d = st->Pos.Target - st->Pos.Out;
+    /* 减速段：接近目标时按 v = sqrt(2·a·剩余距离) 限制步长，避免全速撞停 */
+    float ad  = fabsf(d);
+    if (ad > 0.0f) {
+        float a = st->Pos.OutMax * DM_TRAJ_ACCEL_RATIO;       /* deg/s² */
+        float v_brake = sqrtf(2.0f * a * ad);                 /* deg/s，2.0 是运动学常数 */
+        if (v_brake * dt < step) step = v_brake * dt;
+    }
     if (d >  step) d =  step;
     if (d < -step) d = -step;
     st->Pos.Out += d;

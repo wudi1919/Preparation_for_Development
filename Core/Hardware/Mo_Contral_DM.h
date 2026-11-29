@@ -124,6 +124,12 @@ void DM_Motor_Enable(uint8_t can_ch, uint16_t can_id, DM_Encoder_Type enc);
 /* 使能电机（兼容旧调用，默认按 2E 取协议；1E/2E 的使能命令相同） */
 void DM_Enable_Motor(uint8_t can_ch, uint16_t can_id);
 
+/* 失能电机（轴自由，可手动扳动） */
+void DM_Disable_Motor(uint8_t can_ch, uint16_t can_id);
+
+/* 把当前机械位置写为电机零点 */
+void DM_Set_Zero(uint8_t can_ch, uint16_t can_id);
+
 /* ---------------- 配置 ---------------- */
 
 /* 【配置函数】初始化一个电机槽位：填协议、CAN ID、反馈 ID、量程、默认工作模式。
