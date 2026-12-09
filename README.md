@@ -356,3 +356,31 @@ ref += clamp(target - ref, ±step);        // 目标做成斜坡
 - 电机靠「收到帧才回反馈」，未收到反馈时固件每 500ms 自动补发一次使能帧，避免上电丢帧后死锁。
 - 同一台电机不要同时开 MCU 侧 PID 和 `kp_mit/kd_mit`，两套环会互相打架。
 - 达妙出厂是经典 CAN 1 Mbps 标准帧，总线配置用 `bsp_can_switch(&hfdcanX, CAN_CLASS, CAN_BR_1M)`。
+
+---
+
+## 10. 独立看门狗（IWDG）
+
+看门狗走 CubeMX 配置，**不在生成代码里手写初始化**：
+
+- 配置位置：`H7_prepared_Development.ioc` 的 IWDG1 → Prescaler `32`、Reload `1999`、Window `4095`
+  （LSI 32 kHz ÷ 32 = 1 kHz，1 tick = 1 ms → 超时约 **2 s**；LSI 实际频率有 ±10% 偏差，超时随之浮动）
+- 生成物：`Core/Inc/iwdg.h`、`Core/Src/iwdg.c`（`MX_IWDG1_Init()` / `hiwdg1`），由 `main.c` 自动调用
+- CubeMX 会自动打开 `HAL_IWDG_MODULE_ENABLED`（`stm32h7xx_hal_conf.h`）、使能 LSI（`SystemClock_Config`）、把 `iwdg.c` 加进 CMake
+
+喂狗只有一个地方 —— `Core/bsp/My_Tim.c`：
+
+```c
+// TIM14 的 1 ms 中断里软件分频，每 10 ms 喂一次
+if (++s_wdg_cnt >= MY_WDG_FEED_MS) { s_wdg_cnt = 0; My_WDG_Feed(); }
+```
+
+规则：
+
+- 所有喂狗都走 `My_WDG_Feed()`，**别在别的文件里随手写 `HAL_IWDG_Refresh()`**。
+- 初始化里有长时间阻塞（比如以后加别的传感器标定），在那段代码里手动补一次 `My_WDG_Feed()`。
+  上电到 `My_Tim_Init()` 之间要做 BMI088 初始化 + IMU 500 次零偏标定（约 0.5~1 s），期间没有喂狗，所以超时不能设太短。
+- 改超时只需在 CubeMX 里改 Reload（1 tick = 1 ms）后重新生成，不用动代码。
+- Debug 编译下 `My_Tim_Init()` 会调 `__HAL_DBGMCU_FREEZE_IWDG1()`，停在断点时看门狗暂停；Release 不受影响。
+- 现状：喂狗在定时器中断里，能兜住死机 / HardFault（中断不再运行 → 不喂 → 复位），但兜不住「中断正常、主循环卡死」。
+  要连这种情况一起兜，见 `My_Tim.h` 里的说明（主循环心跳）。
