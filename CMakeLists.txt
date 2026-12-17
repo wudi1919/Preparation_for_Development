@@ -46,6 +46,7 @@ add_executable(${CMAKE_PROJECT_NAME}
         Core/Hardware/Mo_Contral_DM.c
         Core/Hardware/Mo_Contral_DM.h
         Core/Hardware/HW_Config.c
+        Core/remote_control/Remote_Control.c
 )
 
 # Add STM32CubeMX generated sources

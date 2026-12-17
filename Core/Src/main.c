@@ -38,6 +38,7 @@
 #include "HW_Config.h"
 #include "PID_Calculator.h"
 #include "bsp_delay.h"
+#include "Remote_Control.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -156,6 +157,64 @@ int main(void)
     if (rx_flag) {
         rx_flag = 0;
         UART_Data_Read();
+    }
+
+    /* 遥控器链路状态机：0x16 帧在 USART10 中断里已经直接更新 g_rc，
+     * 这里只做“超时没收到帧 -> DISCONNECTED”的切换 */
+    uint32_t now_ms = HAL_GetTick();
+    RemoteControl_Task(now_ms);
+    static RC_LinkState_e rc_last_state = RC_STATE_DISCONNECTED;
+    if (g_rc.state != rc_last_state) {
+        rc_last_state = g_rc.state;
+        Serial_Printf("RC %s\r\n", (g_rc.state == RC_STATE_CONNECTED) ? "CONNECTED" : "DISCONNECTED");
+    }
+
+    /* ==================== 临时串口测试：验证完删掉这一段 ====================
+     * 通过 UART7 调试口（115200 8N1）每 200ms 打印一次解析结果，方便抓串口核对：
+     *   RC st=1 fr=123 err=0 lq=100 snr=8 rssi=60,0 link=10
+     *   RC ch=992,992,...,992          （CH1..CH16 原始 11bit 值）
+     */
+    static uint32_t rc_print_tick = 0;
+    if ((uint32_t)(now_ms - rc_print_tick) >= 200U) {
+        rc_print_tick = now_ms;
+
+        /* 取快照，避免打印到一半时被 USART10 中断更新 */
+        __disable_irq();
+        RemoteControl_t snap = g_rc;
+        __enable_irq();
+
+        Serial_Printf("RC st=%u fr=%lu err=%lu lq=%u snr=%d rssi=%u,%u link=%lu\r\n",
+                      (unsigned)snap.state,
+                      (unsigned long)snap.frame_count,
+                      (unsigned long)snap.crc_error_count,
+                      (unsigned)snap.lq,
+                      (int)snap.snr,
+                      (unsigned)snap.rssi1,
+                      (unsigned)snap.rssi2,
+                      (unsigned long)snap.link_stats_count);
+        Serial_Printf("RC ch=");
+        for (uint8_t ch = 0; ch < RC_CHANNEL_COUNT; ch++) {
+            Serial_Printf("%u%s", (unsigned)snap.channels[ch],
+                          (ch + 1U < RC_CHANNEL_COUNT) ? "," : "\r\n");
+        }
+
+        /* 临时调试：USART10 接收统计 + 前 16 个原始字节 */
+        Serial_Printf("RCUART by=%lu err=%lu st=%lu rearm=%lu rx=%u cr1=%08lX cr3=%08lX moder=%08lX afr0=%08lX idr=%08lX raw=",
+                      (unsigned long)rc_uart_rx_bytes,
+                      (unsigned long)rc_uart_rx_errors,
+                      (unsigned long)rc_uart_start_status,
+                      (unsigned long)rc_uart_rearm_failures,
+                      (unsigned)huart10.RxState,
+                      (unsigned long)USART10->CR1,
+                      (unsigned long)USART10->CR3,
+                      (unsigned long)GPIOE->MODER,
+                      (unsigned long)GPIOE->AFR[0],
+                      (unsigned long)GPIOE->IDR);
+        for (uint8_t i = 0; i < rc_uart_last_len; i++) {
+            Serial_Printf("%02X", (unsigned)rc_uart_last_bytes[i]);
+            if (i + 1U < rc_uart_last_len) Serial_Printf(" ");
+        }
+        Serial_Printf("\r\n");
     }
 
     /* 遥测：DJI 每 30ms 一行，达妙每 300ms 一行 */

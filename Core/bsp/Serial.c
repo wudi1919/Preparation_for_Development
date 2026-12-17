@@ -8,6 +8,7 @@
 #include <stdarg.h>
 #include "PID_Calculator.h"
 #include"Mo_Contral_DJI.h"
+#include "Remote_Control.h"
 
 /* rx_buffer 必须放在 DMA 可访问的 RAM_D2（见 .ld 的 .dma_buffer 段）：
  * 默认 .bss 在 DTCMRAM，而 DMA1/DMA2 物理上访问不到 DTCM，
@@ -39,6 +40,9 @@ void Serial_Init(void) {
     /* 开启 DMA 串口接收，配合主循环 rx_flag + UART_Data_Read 解析 Kp/Ki/Kd */
     HAL_UARTEx_ReceiveToIdle_DMA(&SERIAL_UART, rx_buffer, RX_BUFFER_SIZE);
     __HAL_DMA_DISABLE_IT(SERIAL_UART.hdmarx, DMA_IT_HT);
+
+    /* 遥控器（USART10 / PE2）：接收和解析都封装在 remote_control 模块里 */
+    RemoteControl_Init();
 }
 
 /* 运行时 ORE/FE/NE 兜底：清错误标志并置 rx_flag，让主循环走 UART_Data_Read 重开接收 */
@@ -50,6 +54,9 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart) {
         huart->ErrorCode = HAL_UART_ERROR_NONE;
         rx_length = 0;
         rx_flag = 1;
+    }
+    else if (huart->Instance == USART10) {
+        RemoteControl_UartError(huart);
     }
 }
 
@@ -94,6 +101,9 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
         /* 不能在这里 HAL_UART_DMAStop：Stop 之后主循环再 ReceiveToIdle_DMA
          * 可能不再产生空闲事件，导致收完第一帧（比如开串口时的线路毛刺）后接收卡死。
          * 直接置标志位，等主循环 UART_Data_Read 解析完再重开 DMA 即可。 */
+    }
+    else if (huart->Instance == USART10) {
+        RemoteControl_UartRxEvent(huart, Size);
     }
 }
 
