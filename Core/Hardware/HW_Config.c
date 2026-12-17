@@ -119,14 +119,28 @@ typedef struct {
 } DM_Motor_Cfg_t;
 
 static const DM_Motor_Cfg_t dm_cfg[] = {
-    /* CAN1 / 槽位0（CAN ID=1，反馈 ID=0x11）/ DM-J4030 / 2E
-     * TODO: p_max / v_max / t_max 按调试助手“控制幅值”里读到的实际值改，
-     *       填错会导致反馈反算和 MIT 打包整体成比例偏。 */
-    { .can_ch = 1, .idx = 0, .type = J4030, .enc = DM_ENC_2E,
+    /* 【对比测试用】把原来的 CAN1/J4030 改成 CAN2 上的 4 台 J4340，
+     * 速度环、目标 0（上电不动作），只为验证 CAN2 能不能收到反馈。 */
+    { .can_ch = 2, .idx = 0, .type = J4340, .enc = DM_ENC_2E,
       .p_max = 12.5f, .v_max = 20.0f, .t_max = 28.0f,
-      .v_lim_dps = 240.0f, .mit_kp = 80.0f, .mit_kd = 3.0f,
+      .v_lim_dps = 1140.0f, .mit_kp = 54.0f, .mit_kd = 1.0f,
       .grav_k = 0.0f, .grav_phase = 0.0f,
-      .mode = DJI_CTRL_POSITION, .target = 90.0f },   /* 上电转到 90° */
+      .mode = DJI_CTRL_SPEED, .target = 0.0f },
+    { .can_ch = 2, .idx = 1, .type = J4340, .enc = DM_ENC_2E,
+      .p_max = 12.5f, .v_max = 20.0f, .t_max = 28.0f,
+      .v_lim_dps = 1140.0f, .mit_kp = 54.0f, .mit_kd = 1.0f,
+      .grav_k = 0.0f, .grav_phase = 0.0f,
+      .mode = DJI_CTRL_SPEED, .target = 0.0f },
+    { .can_ch = 2, .idx = 2, .type = J4340, .enc = DM_ENC_2E,
+      .p_max = 12.5f, .v_max = 20.0f, .t_max = 28.0f,
+      .v_lim_dps = 1140.0f, .mit_kp = 54.0f, .mit_kd = 1.0f,
+      .grav_k = 0.0f, .grav_phase = 0.0f,
+      .mode = DJI_CTRL_SPEED, .target = 0.0f },
+    { .can_ch = 2, .idx = 3, .type = J4340, .enc = DM_ENC_2E,
+      .p_max = 12.5f, .v_max = 20.0f, .t_max = 28.0f,
+      .v_lim_dps = 1140.0f, .mit_kp = 54.0f, .mit_kd = 1.0f,
+      .grav_k = 0.0f, .grav_phase = 0.0f,
+      .mode = DJI_CTRL_SPEED, .target = 0.0f },
 };
 #define DM_CFG_NUM (sizeof(dm_cfg) / sizeof(dm_cfg[0]))
 

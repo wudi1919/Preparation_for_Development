@@ -8,6 +8,12 @@
 
 #define RAD_S_TO_RPM (60.0f / 6.283185307f)   // 1 rad/s = 60/(2π) ≈ 9.549 RPM
 
+/* 临时补齐（原提交缺失，仅为让旧版本编译做对比测试） */
+#define L_chassis 0.19f
+#define W_chassis 0.17f
+#define K_chassis ((L_chassis + W_chassis) / 2.0f)
+#define R_wheel   0.04f
+
 /**
  * @brief  麦轮运动学解算：车体速度 → 各轮目标转速
  * @param  Vx      车体前进速度 (m/s，向前为正)
