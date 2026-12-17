@@ -384,3 +384,72 @@ if (++s_wdg_cnt >= MY_WDG_FEED_MS) { s_wdg_cnt = 0; My_WDG_Feed(); }
 - Debug 编译下 `My_Tim_Init()` 会调 `__HAL_DBGMCU_FREEZE_IWDG1()`，停在断点时看门狗暂停；Release 不受影响。
 - 现状：喂狗在定时器中断里，能兜住死机 / HardFault（中断不再运行 → 不喂 → 复位），但兜不住「中断正常、主循环卡死」。
   要连这种情况一起兜，见 `My_Tim.h` 里的说明（主循环心跳）。
+
+---
+
+## 11. ELRS 遥控器接收与解析（USART10 / CRSF）
+
+工程已接入 ELRS 接收机的 CRSF 串口输出：可以解析 16 个遥控通道、链路统计，并维护遥控链路状态。
+
+### 11.1 硬件与工程配置
+
+- 串口：**USART10**，**420000 baud，8N1**
+- 引脚：**PE2 = USART10_RX**，PE3 = USART10_TX（当前只做接收，未使用 TX）
+- 接收方式：DMA + IDLE，`HAL_UARTEx_ReceiveToIdle_DMA`
+- DMA：`DMA1_Stream1`，接收缓冲放在 `.dma_buffer` 段（RAM_D2）
+- USART10 全局中断在 `RemoteControl_Init()` 中使能，`USART10_IRQHandler` 位于 [Remote_Control.c](Core/remote_control/Remote_Control.c)
+- 外设初始化在 [usart.c](Core/Src/usart.c)，HAL 串口回调在 [Serial.c](Core/bsp/Serial.c) 中转发给 `remote_control`
+
+### 11.2 支持的 CRSF 帧
+
+| 类型 | 名称 | 解析内容 |
+|------|------|----------|
+| `0x16` | RC_CHANNELS_PACKED | 16 个通道 × 11 bit（LSB-first），22 字节负载 |
+| `0x14` | LINK_STATISTICS | 上行 RSSI1/RSSI2、LQ、SNR、当前天线、RF mode、发射功率等 |
+
+- 通道帧格式：`[0xC8][0x18][0x16][22 字节通道数据][CRC8]`，整帧 26 字节
+- 帧长度、CRC 覆盖长度都由 `RC_CHANNEL_COUNT` 宏推导；当前 **16 个通道**
+- CRC8：多项式 `0xD5`、初值 0，只覆盖 Type + Payload
+- 通道 11-bit 值：`172 ≈ 988us`、`992 = 1500us`、`1811 ≈ 2012us`
+- 解析器按字节流处理，支持拆包/粘包；收到合法 `0x16` 后直接更新 `g_rc`
+
+### 11.3 遥控器状态与 API
+
+```c
+extern RemoteControl_t g_rc;
+
+// g_rc.state            RC_STATE_DISCONNECTED / RC_STATE_CONNECTED
+// g_rc.channels[16]     原始 11-bit 通道值
+// g_rc.channel_norm[16] 归一化到 -1.0 ~ +1.0（×100 即 -100% ~ +100%）
+// g_rc.lq / snr / rssi1 / rssi2 ...
+```
+
+状态机：
+
+```
+DISCONNECTED --收到合法 0x16 帧--> CONNECTED
+CONNECTED    --超过 RC_LINK_TIMEOUT_MS(500ms) 没收到 0x16--> DISCONNECTED
+```
+
+- 解析在 USART10 中断里完成，收到合法通道帧后直接更新 `g_rc`
+- 超时由 `main` 主循环调用 `RemoteControl_Task(HAL_GetTick())` 判断
+- `main.c` 中已接入该状态机任务
+
+读取通道：
+
+```c
+if (RemoteControl_IsConnected()) {
+    uint16_t raw = RemoteControl_GetChannel(1);            // CH1 原始 11-bit 值
+    float    norm = RemoteControl_GetChannelNorm(1);       // -1.0 ~ +1.0
+    float    pct  = g_rc.channel_norm[0] * 100.0f;         // -100% ~ +100%
+}
+```
+
+### 11.4 相关文件
+
+| 功能 | 文件 |
+|------|------|
+| 帧解析、遥控器状态机 | [Remote_Control.c](Core/remote_control/Remote_Control.c) / [Remote_Control.h](Core/remote_control/Remote_Control.h) |
+| USART10 外设初始化 | [usart.c](Core/Src/usart.c) |
+| 串口 HAL 回调转发 | [Serial.c](Core/bsp/Serial.c) |
+| 主循环状态机任务 | [main.c](Core/Src/main.c) |
