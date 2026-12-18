@@ -1,4 +1,4 @@
-# 电机控制使用说明（大疆 C610 / GM6020 + 达妙 DM）
+# 电机控制使用说明（大疆 C610 / GM6020 + 达妙 DM，FreeRTOS 版）
 
 本工程对两类电机提供独立但一致的接口：
 
@@ -9,10 +9,33 @@
   - 定角度 / 增量 → MCU **只做轨迹斜坡**，位置保持由**电机内部 Kp/Kd** 完成
 
 > 核心调用模型：你只在任意函数里**设置目标/参数**；真正的计算与 CAN 发送由
-> `TIM17` 中断（20ms）里的 `Mo_Time_Callback_DJI()` / `Mo_Time_Callback_DM()` 自动完成，
-> **不要手动发 CAN**。
+> `MotorCtrl` 任务（20ms 周期）里的 `Mo_Time_Callback_DJI()` / `Mo_Time_Callback_DM()` 自动完成，
+> **不要在别的任务或中断里手动发 CAN**。
 > 所有配置（选型、PID、量程、目标）都写在 [HW_Config.c](Core/Hardware/HW_Config.c)，
 > 主函数只调 `Mo_Init()` 一次。
+
+---
+
+## 0. FreeRTOS 任务架构
+
+当前版本已经从裸机工程（TIM14/TIM17 中断 + `main` 主循环）迁移到 FreeRTOS + CMSIS-RTOS2。
+任务名、优先级、栈大小统一配置在 [H7_prepared_Development.ioc](H7_prepared_Development.ioc) 的
+`FREERTOS.Tasks01` 中；CubeMX 生成的 `StartXxx()` 只是入口包装，任务体在
+[rtos_tasks.c](Core/rtos/rtos_tasks.c)。
+
+| 任务 | 触发/周期 | 优先级（CMSIS） | 栈 | 主要职责 |
+|---|---|---|---|---|
+| MotorCtrl | 20 ms，`osDelayUntil` | `osPriorityHigh` (40) | 768 词 / 3072 B | `Mo_Time_Callback_DJI/DM`、PID/轨迹；**所有 CAN 发送的唯一所有者**；消费 `motor_cmd_q`；保留 300 ms DM 使能补发 |
+| RC | USART10 stream 阻塞（10 ms 超时） | `osPriorityAboveNormal` (32) | 512 词 / 2048 B | CRSF 解析、链路超时状态 |
+| IMU | 100 ms，`osDelayUntil` | `osPriorityNormal` (24) | 512 词 / 2048 B | BMI088 采样、零偏补偿、姿态解算 |
+| Monitor | 100 ms | `osPriorityBelowNormal` (16) | 256 词 / 1024 B | 喂 IWDG1 |
+| Console | 10 ms | `osPriorityLow` (8) | 1024 词 / 4096 B | UART7 调参帧解析、遥测打印、调参入队 |
+
+- 5 个业务任务栈合计 12,288 B，`configTOTAL_HEAP_SIZE = 24,576`；此外还有 FreeRTOS 的 Idle、Timer Service 系统任务。
+- 队列/缓冲：`motor_cmd_q`（CMSIS 消息队列，深 8，Console → MotorCtrl，当前用于 PID 调参）；UART7、USART10 各一个 512 B 静态 stream buffer（中断 → 任务）。
+- 外设归属：SPI2 → IMU、UART7 → Console、USART10 → RC、CAN1/2/3 发送 → MotorCtrl。各外设目前都是单任务所有，因此没有引入互斥锁；电机遥测用短 `taskENTER_CRITICAL` 读取快照。
+- 原来的 TIM14/TIM17 不再启动，TIM4 只作为 CubeMX 生成的 HAL 时基；原 `My_Tim.c` 的回调已被任务替代。
+- 以后如果新增第二个 SPI 设备，或有多个任务都要打印/发 CAN，再给对应总线加事务级互斥锁或日志队列。
 
 ---
 
@@ -47,7 +70,7 @@ typedef enum {
 // 【配置函数】电机初始化 + PID 参数配置统一入口，主函数只调一次
 void Mo_Init_DJI(void);
 
-// 电机控制周期回调：由 TIM17 中断调用，做 PID 计算 + CAN 发送
+// 电机控制周期回调：由 MotorCtrl 任务调用，做 PID 计算 + CAN 发送
 void Mo_Time_Callback_DJI(void);
 
 // 指定某路 CAN 上 C610/C620 的类型（每路只会是其中一种）
@@ -92,7 +115,7 @@ void PID_config(PID_Data *pid, float kp, float ki, float kd, float out_max, floa
 
 ### 4.0 初始化与周期回调
 
-`Mo_Init_DJI()`（配置函数）在 main 里调一次，`Mo_Time_Callback_DJI()`（回调函数）由 TIM17 中断自动调用：
+`Mo_Init_DJI()`（配置函数）在 main 里调一次，`Mo_Time_Callback_DJI()`（回调函数）由 MotorCtrl 任务每 20 ms 自动调用：
 
 ```c
 Mo_Init();       // 电机全部初始化：DJI + 达妙 + 通道使能（main 里只调这一个）
@@ -106,7 +129,7 @@ Mo_Init();       // 电机全部初始化：DJI + 达妙 + 通道使能（main �
 - 多路 CAN 电机：在表里加一行（`can_ch` 填 2 或 3），通道使能会自动打开。
 - GM6020：`OutMax` 改 `30000`（电压指令）、数组用 `GM6020_stat`，其余同理。
 - 上电不想让电机就动：把表中 `mode` 设为 `DJI_CTRL_SPEED`、`target = 0`。
-- 主循环只保留遥测打印与串口调参，不再放控制逻辑。
+- 原来的主循环已经搬到 FreeRTOS 的 Console 任务：它只做遥测打印与串口调参，不再放控制逻辑；MotorCtrl 任务只做控制和 CAN 发送。
 
 **① `Mo_Init_DJI()` / `Mo_Init_DM()`** —— 各自遍历配置表（C610 电调范例在 `HW_Config.c`）：
 
@@ -120,7 +143,7 @@ Mo_Init();       // 电机全部初始化：DJI + 达妙 + 通道使能（main �
   .mode = DJI_CTRL_POSITION, .target = 90.0f },   // 上电转到 90°
 ```
 
-**② `Mo_Time_Callback_DJI()` / `Mo_Time_Callback_DM()`** —— 周期回调（TIM17 中断里调用）：
+**② `Mo_Time_Callback_DJI()` / `Mo_Time_Callback_DM()`** —— 周期回调（MotorCtrl 任务里调用）：
 
 ```c
 void Mo_Time_Callback_DJI(void) {
@@ -129,7 +152,7 @@ void Mo_Time_Callback_DJI(void) {
 void Mo_Time_Callback_DM(void) { /* 遍历使能通道，定速/定位分别发帧 */ }
 ```
 
-> 回调在 `My_Tim.c` 的 TIM17 分支里，默认是注释状态；要跑电机需取消注释。
+> 回调在 `Core/rtos/rtos_tasks.c` 的 `MotorCtrl_Task()` 里按 20 ms 周期调用，其他任务不要直接调用。
 
 ---
 
@@ -230,7 +253,7 @@ void Arm_Task(void) {
 }
 ```
 
-把 `Arm_Task()` 放进主循环 `while(1)` 即可（只设目标/读误差，不碰 CAN）。
+把 `Arm_Task()` 放进独立的应用任务里周期调用即可（只设目标/读误差，不碰 CAN；不要放进中断）。
 
 ---
 
@@ -243,7 +266,7 @@ void Arm_Task(void) {
 if (fabsf(C610_stat[0][4].Pos.Error0) < 2.0f) { /* 到位 */ }
 ```
 
-> 该值在 TIM17 中断里每 20ms 更新一次，对机械臂到位判断足够。
+> 该值在 MotorCtrl 任务里每 20 ms 更新一次，对机械臂到位判断足够。
 
 ---
 
@@ -267,6 +290,8 @@ Mo_Set_Gravity_FF_DJI(GM6020, 1, k, phase_deg, 1);
 
 - 帧格式：`0x55 0xAA + Kp_hi Kp_lo + Ki_hi Ki_lo + Kd_hi Kd_lo`（8 字节）
 - 三个 `int16` 大端，值为参数 ×100，范围 0~50
+- 当前调参目标：`C610` / CAN1 / ID5（与 `HW_Config.c` 里的调试电机一致）
+- 调参命令先进入 `motor_cmd_q`，由 MotorCtrl 任务在下一个 20 ms 周期应用到对应的 `C610_stat[0][4].Speed`
 - 成功回复 `OK Kp=... Ki=... Kd=...`
 
 ---
@@ -275,7 +300,7 @@ Mo_Set_Gravity_FF_DJI(GM6020, 1, k, phase_deg, 1);
 
 - 速度环 `OutMax` 必须匹配电机类型（C610=1000 电流 / GM6020=30000 电压），否则量级错乱。
 - 位置环参数（`Mo_PID_Position_Config_DJI`）和重力前馈（`Mo_Set_Gravity_FF_DJI`）当前为保守占位值，**需按实际负载/机构实测标定**。
-- 不要在主循环和中断里同时调用 `Mo_PID_Callbakc_DJI`，会造成重入和重复发送。
+- 只在 MotorCtrl 任务里调用 `Mo_PID_Callbakc_DJI` / `Mo_Time_Callback_DJI/DM`；其他任务不要直接操作 CAN 或调用周期回调。
 - 增量角度环天然支持多圈（超 360°），由内部累计角度实现，不会丢圈。
 
 ---
@@ -331,7 +356,7 @@ float DM_Pos_MultiTurn_Deg(id, can_ch);              // 读多圈累计角度
 ### 9.4 轨迹与保持的关系
 
 ```c
-// 每 20ms 在 TIM17 里执行：
+// 每 20ms 在 MotorCtrl 任务里执行：
 step = v_lim_dps * 0.02f;                 // 本周最多走多少度
 ref += clamp(target - ref, ±step);        // 目标做成斜坡
 发 MIT(ref, v_ref, kp_mit, kd_mit, t_ff); // 位置保持交给电机
@@ -368,22 +393,25 @@ ref += clamp(target - ref, ±step);        // 目标做成斜坡
 - 生成物：`Core/Inc/iwdg.h`、`Core/Src/iwdg.c`（`MX_IWDG1_Init()` / `hiwdg1`），由 `main.c` 自动调用
 - CubeMX 会自动打开 `HAL_IWDG_MODULE_ENABLED`（`stm32h7xx_hal_conf.h`）、使能 LSI（`SystemClock_Config`）、把 `iwdg.c` 加进 CMake
 
-喂狗只有一个地方 —— `Core/bsp/My_Tim.c`：
+喂狗入口是 `Core/bsp/bsp_wdg.c` 的 `bsp_wdg_feed()`，由 FreeRTOS 的 **Monitor 任务**每 100 ms 调用一次
+（见 `Core/rtos/rtos_tasks.c`）：
 
 ```c
-// TIM14 的 1 ms 中断里软件分频，每 10 ms 喂一次
-if (++s_wdg_cnt >= MY_WDG_FEED_MS) { s_wdg_cnt = 0; My_WDG_Feed(); }
+// Core/rtos/rtos_tasks.c: Monitor_Task
+for (;;) {
+    bsp_wdg_feed();
+    osDelay(100U);
+}
 ```
 
 规则：
 
-- 所有喂狗都走 `My_WDG_Feed()`，**别在别的文件里随手写 `HAL_IWDG_Refresh()`**。
-- 初始化里有长时间阻塞（比如以后加别的传感器标定），在那段代码里手动补一次 `My_WDG_Feed()`。
-  上电到 `My_Tim_Init()` 之间要做 BMI088 初始化 + IMU 500 次零偏标定（约 0.5~1 s），期间没有喂狗，所以超时不能设太短。
+- 所有喂狗都走 `bsp_wdg_feed()`，**别在别的文件里随手写 `HAL_IWDG_Refresh()`**。
+- 初始化里有长时间阻塞（比如 IMU 500 次零偏标定、启动提示音）时，`main.c` 会在关键阻塞段前后显式补喂；
+  以后新增的阻塞初始化同样要补喂，不能只依赖 Monitor 任务。
 - 改超时只需在 CubeMX 里改 Reload（1 tick = 1 ms）后重新生成，不用动代码。
-- Debug 编译下 `My_Tim_Init()` 会调 `__HAL_DBGMCU_FREEZE_IWDG1()`，停在断点时看门狗暂停；Release 不受影响。
-- 现状：喂狗在定时器中断里，能兜住死机 / HardFault（中断不再运行 → 不喂 → 复位），但兜不住「中断正常、主循环卡死」。
-  要连这种情况一起兜，见 `My_Tim.h` 里的说明（主循环心跳）。
+- Debug 编译下 `bsp_wdg_init()` 会调 `__HAL_DBGMCU_FREEZE_IWDG1()`，停在断点时看门狗暂停；Release 不受影响。
+- 现状：喂狗在 Monitor 任务里，当前还是无条件喂狗；按任务心跳决定是否喂狗的检查还没加入。
 
 ---
 
@@ -411,7 +439,7 @@ if (++s_wdg_cnt >= MY_WDG_FEED_MS) { s_wdg_cnt = 0; My_WDG_Feed(); }
 - 帧长度、CRC 覆盖长度都由 `RC_CHANNEL_COUNT` 宏推导；当前 **16 个通道**
 - CRC8：多项式 `0xD5`、初值 0，只覆盖 Type + Payload
 - 通道 11-bit 值：`172 ≈ 988us`、`992 = 1500us`、`1811 ≈ 2012us`
-- 解析器按字节流处理，支持拆包/粘包；收到合法 `0x16` 后直接更新 `g_rc`
+- USART10 中断只把字节写入 stream buffer，解析器在 RC 任务中处理；支持拆包/粘包，收到合法 `0x16` 后更新 `g_rc`
 
 ### 11.3 遥控器状态与 API
 
@@ -431,9 +459,9 @@ DISCONNECTED --收到合法 0x16 帧--> CONNECTED
 CONNECTED    --超过 RC_LINK_TIMEOUT_MS(500ms) 没收到 0x16--> DISCONNECTED
 ```
 
-- 解析在 USART10 中断里完成，收到合法通道帧后直接更新 `g_rc`
-- 超时由 `main` 主循环调用 `RemoteControl_Task(HAL_GetTick())` 判断
-- `main.c` 中已接入该状态机任务
+- USART10 中断只把字节写入 stream buffer；CRSF 解析在 RC 任务中完成
+- 超时由 RC 任务调用 `RemoteControl_Task(HAL_GetTick())` 判断
+- RC 任务实现位于 `Core/rtos/rtos_tasks.c`
 
 读取通道：
 
@@ -452,4 +480,4 @@ if (RemoteControl_IsConnected()) {
 | 帧解析、遥控器状态机 | [Remote_Control.c](Core/remote_control/Remote_Control.c) / [Remote_Control.h](Core/remote_control/Remote_Control.h) |
 | USART10 外设初始化 | [usart.c](Core/Src/usart.c) |
 | 串口 HAL 回调转发 | [Serial.c](Core/bsp/Serial.c) |
-| 主循环状态机任务 | [main.c](Core/Src/main.c) |
+| RC 任务 / CRSF 解析 | [rtos_tasks.c](Core/rtos/rtos_tasks.c) / [Remote_Control.c](Core/remote_control/Remote_Control.c) |

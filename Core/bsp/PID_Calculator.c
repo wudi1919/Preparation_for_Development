@@ -9,8 +9,9 @@
 
 
 /* ================================================================
- *  控制器周期：TIM17 在 APB2(120MHz) 上，PSC=239, ARR=9999
- *  120MHz / (239+1) / (9999+1) = 120MHz / 240 / 10000 = 50Hz = 20ms
+ *  控制器周期：原来由 TIM17 产生 20ms 节拍
+ *  （TIM17 在 APB2(120MHz) 上，PSC=239, ARR=9999：50Hz = 20ms）；
+ *  现在由 MotorCtrl 任务按 20ms 周期调用。
  *  ⚠️ 之前硬编码 0.01f 是错的！已修正为 0.02f
  * ================================================================ */
 #define PID_SAMPLE_TIME_S 0.02f
@@ -117,7 +118,7 @@ void PID_config(PID_Data * p, float kp, float ki, float kd, float OutMax, float 
  *    - 输出为增量累加，目标跳变不会造成输出突变，适合位置环；
  *    - 稳态时 e=0 → Δu=0，Out 保持，天然抗积分饱和（输出不继续漂移）；
  *    - 重力等持续负载造成的稳态误差由 Ki*e 项逐步消除。
- *  dt 固定 20ms（TIM17），已折入 Ki/Kd，本函数不显式乘 dt。
+ *  dt 固定 20ms（MotorCtrl），已折入 Ki/Kd，本函数不显式乘 dt。
  * ================================================================ */
 void PID_Incremental_Calc(IncPID_Data * p, float target, float actual) {
     if (p == NULL) return;

@@ -11,7 +11,7 @@
 #include "PID_Calculator.h"
 #include <math.h>
 
-/* 控制周期（秒），必须等于 TIM17 周期 */
+/* 控制周期（秒），必须等于 MotorCtrl 任务周期 */
 #define MOTOR_CTRL_DT 0.02f
 /* C610/GM6020 角度差分测速的一阶低通系数 */
 #define SPEED_DIFF_LPF_ALPHA 0.25f
@@ -26,10 +26,10 @@ Mo_PID_Data GM6020_stat[3][8];
 Mo_PID_Data C620_stat[3][8];
 Mo_PID_Data C610_stat[3][8];
 uint8_t CAN3__C620_and_C610_Type_select[3];
-/* 电机控制周期回调：由 My_Tim.c 的 TIM17 中断调用，做 PID 计算 + CAN 发送。
+/* 电机控制周期回调：由 MotorCtrl 任务调用，做 PID 计算 + CAN 发送。
  * 所有 CAN 通道的电机统一在这里回调，其他通道配置见下方注释。 */
 void Mo_Time_Callback_DJI(void) {
-    /* TIM17 每 20ms 触发一次（CubeMX 配好 PSC=239/ARR=9999），
+    /* MotorCtrl 任务每 20ms 执行一次，
      * 只处理已通过 DJI_Can_Enabel() 开启的通道，
      * 未开启的通道不做 PID 计算、不发报文。 */
     for (uint8_t ch = 1; ch <= 3; ch++) {

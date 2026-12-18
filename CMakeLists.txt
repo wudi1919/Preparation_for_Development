@@ -35,8 +35,6 @@ enable_language(C ASM)
 add_executable(${CMAKE_PROJECT_NAME}
         Core/Hardware/Power_contral.c
         Core/Hardware/Power_contral.h
-        Core/bsp/My_Tim.c
-        Core/bsp/My_Tim.h
         Core/Hardware/HW_Config.h
         Core/Hardware/Mo_Contral_DJI.c
         Core/Hardware/Mo_Contral_DJI.h

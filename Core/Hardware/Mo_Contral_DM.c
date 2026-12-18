@@ -404,7 +404,7 @@ static void DM_Traj_Step(DM_Mo_Data *m, float dt, float *p_des, float *v_des)
     *v_des = v * DM_DEG2RAD;
 }
 
-/* 【周期回调】TIM17 里调用，周期必须与 PID dt（20ms）一致。
+/* 【周期回调】由 MotorCtrl 任务调用，周期必须与 PID dt（20ms）一致。
  * 速度模式 → 发 0x200+ID 的速度帧（电机内部速度环）；
  * 定角度/增量 → MCU 只做斜坡，MIT 帧里带电机内部 Kp/Kd 做位置保持。 */
 void Mo_Time_Callback_DM(void)

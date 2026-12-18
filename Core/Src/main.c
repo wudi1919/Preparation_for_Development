@@ -18,6 +18,8 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "FreeRTOS.h"
+#include "cmsis_os2.h"
 #include "dma.h"
 #include "fdcan.h"
 #include "iwdg.h"
@@ -29,16 +31,13 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "Serial.h"
-#include "My_Tim.h"
+#include "bsp_wdg.h"
 #include "BMI088driver.h"
+#include "imu_quaternion.h"
 #include "Power_Contral.h"
 #include "bsp_fdcan.h"
 #include "Buzzer.h"
-#include "Mo_Contral_DJI.h"
 #include "HW_Config.h"
-#include "PID_Calculator.h"
-#include "bsp_delay.h"
-#include "Remote_Control.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -65,29 +64,14 @@
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MPU_Config(void);
+void MX_FREERTOS_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-#include "Mo_Contral_DM.h"
 
-/* 达妙电机 1：CAN1 / ID1 */
-
-/* 演示用：打印达妙电机 1（CAN1 / ID1）的目标角度、实际角度、速度、力矩、错误码 */
-static void DM_Demo_Print(void)
-{
-    DM_Mo_Data *m = &Mo_Setting[0][0];
-    float tgt = m->PID_Data.IncStartDeg + m->PID_Data.PosTargetDeg;
-    if (m->err != 1) DM_Enable_Motor(1, 1);   /* 未使能（ERR!=1）则重发使能帧 */
-    Serial_Printf("DM tgt=%.1f act=%.1f deg vel=%.2f rad/s tor=%.2f Nm err=%u\r\n",
-                  tgt,
-                  m->pos_multiturn_rad * 57.29578f,
-                  m->vel_rads,
-                  m->tor_nm,
-                  (unsigned)m->err);
-}
 /* USER CODE END 0 */
 
 /**
@@ -134,6 +118,8 @@ int main(void)
   MX_IWDG1_Init();
   MX_TIM17_Init();
   /* USER CODE BEGIN 2 */
+  bsp_wdg_init();      // IWDG1 调试暂停
+  bsp_wdg_feed();      // IWDG 已由 MX_IWDG1_Init 启动，初始化期间先补喂一次
   /* 总线模式与波特率统一在这里声明，不再依赖 fdcan.c 里 CubeMX 生成的参数。
    * 达妙电机出厂是经典 CAN 1Mbps；要跑 FD 就改成 CAN_FD_BRS + CAN_BR_5M（电机也要同步改）。 */
   bsp_can_switch(&hfdcan1, CAN_CLASS, CAN_BR_1M);   // CAN1：DJI + 达妙
@@ -141,49 +127,31 @@ int main(void)
   bsp_can_switch(&hfdcan3, CAN_CLASS, CAN_BR_1M);   // CAN3：达妙
   BMI088_init();    // 初始化 BMI088 传感器
   IMU_Init();       // IMU 初始化（零偏+温度标定 + 四元数初始化）
-  My_Tim_Init();    // 启动 1ms 定时器
-  Serial_Init();    // 初始化串口（打印调试用）
+  bsp_wdg_feed();      // IMU 标定约 500ms，补喂一次
+  Serial_Init();    // 初始化串口接收/发送
   Power_Contral(ALL);
   Buzzer_Init();    // 初始化蜂鸣器（默认静音）
   Mo_Init();           // 电机统一初始化：DJI + 达妙 + 通道使能（HW_Config.c）
-  Buzzer_Alarm(100,2);
+  bsp_wdg_feed();
+  Buzzer_Alarm(100,2); // 启动提示音，约 400ms 阻塞
+  bsp_wdg_feed();      // 进调度器前补喂，之后由 Monitor 任务接管
   /* USER CODE END 2 */
+
+  /* Init scheduler */
+  osKernelInitialize();  /* Call init function for freertos objects (in cmsis_os2.c) */
+  MX_FREERTOS_Init();
+
+  /* Start scheduler */
+  osKernelStart();
+
+  /* We should never get here as control is now taken by the scheduler */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-    /* 串口调参：收到调参帧就更新 DJI 速度环 PID */
-    if (rx_flag) {
-        rx_flag = 0;
-        UART_Data_Read();
-    }
-
-    /* 遥控器链路状态机：0x16 帧在 USART10 中断里已经直接更新 g_rc，
-     * 这里只做“超时没收到帧 -> DISCONNECTED”的切换 */
-    uint32_t now_ms = HAL_GetTick();
-    RemoteControl_Task(now_ms);
-
-    /* 遥测：DJI 每 30ms 一行，达妙每 300ms 一行 */
-    static uint32_t print_cnt = 0;
-    if (++print_cnt % 3 == 0) {
-        PID_PFINT(&C610_stat[0][4].Speed);
-    }
-    static uint32_t dm_print_cnt = 0;
-    if (++dm_print_cnt % 30 == 0) {
-        DM_Demo_Print();
-    }
-
-    /* 每秒打一次 CAN 接收诊断 */
-    static uint32_t dbg_cnt = 0;
-    if (++dbg_cnt % 100 == 0) {
-        Serial_Printf("DBG evt=%lu ndtr=%lu cr1=%02lX isr=%08lX\r\n",
-                      (unsigned long)dbg_rx_evt,
-                      (unsigned long)__HAL_DMA_GET_COUNTER(huart7.hdmarx),
-                      (unsigned long)UART7->CR1,
-                      (unsigned long)UART7->ISR);
-    }
-    HAL_Delay(10);
+    /* 控制、RC 超时、串口调参和遥测已迁移到 FreeRTOS 任务，
+     * 见 Core/rtos/rtos_tasks.c。 */
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -282,6 +250,28 @@ void MPU_Config(void)
   /* Enables the MPU */
   HAL_MPU_Enable(MPU_PRIVILEGED_DEFAULT);
 
+}
+
+/**
+  * @brief  Period elapsed callback in non blocking mode
+  * @note   This function is called  when TIM4 interrupt took place, inside
+  * HAL_TIM_IRQHandler(). It makes a direct call to HAL_IncTick() to increment
+  * a global variable "uwTick" used as application time base.
+  * @param  htim : TIM handle
+  * @retval None
+  */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+  /* USER CODE BEGIN Callback 0 */
+
+  /* USER CODE END Callback 0 */
+  if (htim->Instance == TIM4)
+  {
+    HAL_IncTick();
+  }
+  /* USER CODE BEGIN Callback 1 */
+
+  /* USER CODE END Callback 1 */
 }
 
 /**

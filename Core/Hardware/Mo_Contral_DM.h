@@ -170,7 +170,7 @@ float DM_Pos_MultiTurn_Deg(uint8_t id, uint8_t can_ch);
 
 /* ---------------- 周期任务 ---------------- */
 
-/* 【周期回调】由 TIM17 中断调用：遍历所有已配置电机 → PID 计算 → MIT 打包 → 发送。
+/* 【周期回调】由 MotorCtrl 任务调用：遍历所有已配置电机 → PID 计算 → MIT 打包 → 发送。
  * 与 DJI 的 Mo_Time_Callback_DJI() 并列，两者互不影响。
  * 受 Can_DM_Send_Enable() 总开关控制：未使能时整段跳过。 */
 void Mo_Time_Callback_DM(void);

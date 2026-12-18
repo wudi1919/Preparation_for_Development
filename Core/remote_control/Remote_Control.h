@@ -56,7 +56,7 @@ typedef struct {
     uint8_t  uplink_tx_power;                      /* 发射功率枚举 */
 } RemoteControl_t;
 
-/* 全局遥控器状态（串口中断里解析完帧后直接修改它） */
+/* 全局遥控器状态（由 RC 任务解析后修改） */
 extern RemoteControl_t g_rc;
 
 /* ===== 临时串口测试用：UART10 接收统计，验证完删除 ===== */
@@ -70,10 +70,13 @@ extern volatile uint8_t  rc_uart_last_len;
 /* 清零状态机和解析器；通道默认填中位 */
 void RemoteControl_Init(void);
 
-/* 喂入任意长度的 CRSF 字节流（可在中断里调用，内部是逐字节状态机） */
+/* 喂入任意长度的 CRSF 字节流（内部是逐字节状态机） */
 void RemoteControl_FeedBytes(const uint8_t *data, uint16_t size);
 
-/* 在 main 循环里周期调用，做链路超时状态切换 */
+/* RC 任务入口辅助：阻塞等待串口字节流并解析，timeout_ms 超时后返回。 */
+void RemoteControl_ReceiveAndParse(uint32_t timeout_ms);
+
+/* 在 RC 任务里周期调用，做链路超时状态切换 */
 void RemoteControl_Task(uint32_t now_ms);
 
 /* 按通道号 1~16 读取通道值/归一化值 */

@@ -5,6 +5,10 @@
 #include "Remote_Control.h"
 #include "stm32h7xx_hal.h"
 #include "usart.h"
+#include "main.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include "stream_buffer.h"
 #include <string.h>
 
 #define CRSF_SYNC_BYTE             0xC8U
@@ -33,6 +37,12 @@ volatile uint8_t  rc_uart_last_len = 0;
 #define RC_UART_RX_BUFFER_SIZE 64U
 __attribute__((section(".dma_buffer"), aligned(32)))
 static uint8_t rc_uart_rx_buffer[RC_UART_RX_BUFFER_SIZE] = {0};
+
+/* 中断只把字节放进 stream buffer；CRSF 解析在 RC 任务里做。 */
+#define RC_RX_STREAM_SIZE 512U
+static StreamBufferHandle_t s_rc_rx_stream = NULL;
+static StaticStreamBuffer_t s_rc_rx_stream_ctrl;
+static uint8_t s_rc_rx_stream_storage[RC_RX_STREAM_SIZE] __attribute__((aligned(4)));
 
 /* ---------------- CRSF 字节流解析状态机 ---------------- */
 
@@ -144,6 +154,14 @@ static void remote_handle_frame(const uint8_t *frame, uint8_t frame_len)
 
 void RemoteControl_Init(void)
 {
+    s_rc_rx_stream = xStreamBufferCreateStatic(sizeof(s_rc_rx_stream_storage),
+                                               1U,
+                                               s_rc_rx_stream_storage,
+                                               &s_rc_rx_stream_ctrl);
+    if (s_rc_rx_stream == NULL) {
+        Error_Handler();
+    }
+
     memset(&g_rc, 0, sizeof(g_rc));
     memset(&s_parser, 0, sizeof(s_parser));
 
@@ -170,7 +188,9 @@ void RemoteControl_Init(void)
     __HAL_UART_CLEAR_PEFLAG(&huart10);
     __HAL_UART_CLEAR_IDLEFLAG(&huart10);
 
-    HAL_NVIC_SetPriority(USART10_IRQn, 0U, 0U);
+    /* 该中断后续要调用 FreeRTOS 的 FromISR API，优先级必须不高于
+     * configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY（当前为 5）。 */
+    HAL_NVIC_SetPriority(USART10_IRQn, 5U, 0U);
     HAL_NVIC_EnableIRQ(USART10_IRQn);
 
     rc_uart_start_status = (uint32_t)HAL_UARTEx_ReceiveToIdle_DMA(&huart10, rc_uart_rx_buffer, RC_UART_RX_BUFFER_SIZE);
@@ -195,6 +215,7 @@ void RemoteControl_UartRxEvent(UART_HandleTypeDef *huart, uint16_t size)
         return;
     }
 
+    BaseType_t woken = pdFALSE;
     if (size > 0U) {
         rc_uart_rx_bytes += size;
 
@@ -206,7 +227,8 @@ void RemoteControl_UartRxEvent(UART_HandleTypeDef *huart, uint16_t size)
         }
         rc_uart_last_len = (uint8_t)(rc_uart_last_len + copy);
 
-        RemoteControl_FeedBytes(rc_uart_rx_buffer, size);
+        /* 不在这里解析：交给 RC 任务 */
+        (void)xStreamBufferSendFromISR(s_rc_rx_stream, rc_uart_rx_buffer, size, &woken);
     }
 
     __HAL_UART_CLEAR_OREFLAG(huart);
@@ -214,6 +236,7 @@ void RemoteControl_UartRxEvent(UART_HandleTypeDef *huart, uint16_t size)
         rc_uart_rearm_failures++;
     }
     __HAL_DMA_DISABLE_IT(huart->hdmarx, DMA_IT_HT);
+    portYIELD_FROM_ISR(woken);
 }
 
 /* 由 Serial.c 的 HAL_UART_ErrorCallback 调用 */
@@ -234,6 +257,15 @@ void RemoteControl_UartError(UART_HandleTypeDef *huart)
         rc_uart_rearm_failures++;
     }
     __HAL_DMA_DISABLE_IT(huart->hdmarx, DMA_IT_HT);
+}
+
+void RemoteControl_ReceiveAndParse(uint32_t timeout_ms)
+{
+    uint8_t buf[64];
+    size_t n = xStreamBufferReceive(s_rc_rx_stream, buf, sizeof(buf), pdMS_TO_TICKS(timeout_ms));
+    if (n > 0U) {
+        RemoteControl_FeedBytes(buf, (uint16_t)n);
+    }
 }
 
 void RemoteControl_FeedBytes(const uint8_t *data, uint16_t size)

@@ -1,5 +1,20 @@
 # 更新日志
 
+## 2026-12-18
+
+### FreeRTOS 移植
+- 从裸机工程（TIM14/TIM17 中断 + `main` 主循环）迁移到 FreeRTOS + CMSIS-RTOS2
+- 在 `.ioc` 中配置 5 个任务：MotorCtrl（20ms）、RC、IMU（100ms）、Monitor（100ms）、Console（10ms）；
+  `configTOTAL_HEAP_SIZE` 设为 24 KiB
+- 原主循环内容迁入 Console 任务；TIM14/TIM17 不再启动，原 `My_Tim.c` 的回调删除
+- CAN 发送收口到 MotorCtrl 任务，成为唯一发送者；串口 PID 调参改为通过 `motor_cmd_q` 入队
+- IMU/RC 数据采集与串口/CRSF 解析改为任务处理；UART RX 使用中断 + stream buffer
+- IWDG 改由 Monitor 任务喂狗，初始化阶段在关键阻塞段前后显式补喂
+
+### 修复
+- 串口 PID 调参目标由旧 `C620`（CAN1/ID5）修正为当前调试电机 `C610`（CAN1/ID5）
+- 同步更新 README 的 FreeRTOS 任务架构、串口调参目标、看门狗和 CRSF 解析说明
+
 ## 2026-12-09
 
 ### 新增

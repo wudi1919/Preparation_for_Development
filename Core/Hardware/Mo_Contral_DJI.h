@@ -22,7 +22,7 @@
 #define C620_IDE_CH2    0X1FF
 #define C620_CALLBACK   0x200
 
-/* 电机控制周期回调：由 My_Tim.c 的 TIM17 中断调用，做 PID 计算 + CAN 发送。
+/* 电机控制周期回调：由 MotorCtrl 任务调用，做 PID 计算 + CAN 发送。
  * 其他 CAN 通道的配置方法见函数内注释。 */
 void Mo_Time_Callback_DJI(void);
 
