@@ -9,7 +9,8 @@
 /* DJI 电机 CAN 帧 ID
  * 这里都使用电流控制，如果需要使用电压控制自行更改标识符
  * CALLBACK 是基地址，后续按电机 id 进行偏移
- * 命令帧按 1~4 / 5~8 分两帧发送，C610 与 C620 的帧 ID 相同 */
+ * 命令帧每帧带 4 台：ID1~4 一帧、ID5~8 一帧。
+ * C610 与 C620 的帧 ID 相同，可以按 ID 任意混装；同一 ID 只能挂一台。 */
 #define GM6020_IDE_CH1  0X1FE
 #define GM6020_IDE_CH2  0X2FE
 #define GM6020_CALLBACK 0x204
@@ -26,8 +27,12 @@
  * 其他 CAN 通道的配置方法见函数内注释。 */
 void Mo_Time_Callback_DJI(void);
 
-/* 设置某路 CAN 上 C610/C620 的类型（每个通道只会是 C610 或 C620 其中一种） */
-void Mo_Select_DJI(uint8_t Can_Ch, uint8_t type);
+/* 设置某路 CAN 上某个电机 ID 的 C610/C620 类型。
+ * 同一路 CAN 的每个 ID 可独立选择，C610 与 C620 可混装。 */
+void Mo_Select_DJI(uint8_t Can_Ch, uint8_t id, uint8_t type);
+
+/* 查询某路 CAN、某个 ID 的 C610/C620 类型；返回 C610/C620，未配置返回 0 */
+uint8_t Mo_Get_C610C620_Type(uint8_t Can_Ch, uint8_t id);
 
 /* 设置某个电机的电流指令，写入对应的 Tx 缓冲 */
 void Mo_Set_current_DJI(uint8_t type, uint8_t id, int16_t current, uint8_t can_Ch);
@@ -74,13 +79,16 @@ void Mo_PID_Position_Config_DJI(uint8_t type, uint8_t id, float kp, float ki, fl
 /* 配置重力前馈：F = k * sin(角度 + phase_deg)（加在力矩上，度） */
 void Mo_Set_Gravity_FF_DJI(uint8_t type, uint8_t id, float k, float phase_deg, uint8_t can_Ch);
 
-/* 周期回调：跑速度环 PID 并发送 */
+/* 周期回调：跑速度环 PID 并发送。
+ * 第 2/3 个参数只选发送哪一组 ID（1~4 或 5~8），
+ * C610/C620 的具体类型由每个 ID 的类型表决定。 */
 void Mo_PID_Callbakc_DJI(uint8_t Can_Ch, uint8_t GM6020_Ch, uint8_t C620_And_C610_Ch);
 
 /* 反馈状态数组（由 Can_Data_Processing_DJI 写入转速/角度） */
 extern Mo_PID_Data GM6020_stat[3][8];
 extern Mo_PID_Data C620_stat[3][8];
 extern Mo_PID_Data C610_stat[3][8];
-extern uint8_t CAN3__C620_and_C610_Type_select[3];
+/* [CAN通道-1][电机ID-1] = C610/C620；0 表示该 ID 未配置 C610/C620 */
+extern uint8_t DJI_C610C620_Type[3][8];
 
 #endif //H7_PREPARED_DEVELOPMENT_MO_CONTRAL_DJI_H

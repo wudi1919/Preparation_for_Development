@@ -12,7 +12,8 @@
  * 一行 = 一台电机。加电机就往表里加一行，不需要改任何函数。
  *   can_ch : 1~3 → CAN1~3
  *   id     : 1~8  → C610/C620：1~4 走 0x200、5~8 走 0x1FF；GM6020：1~4 / 5~8
- * 注意：同一个 CAN 通道上的 C610/C620 只能选一种（Mo_Select_DJI 按通道生效）。 */
+ * 注意：同一个 ID 不能同时配置两台电机；同一个 CAN 通道内 C610/C620 可按 ID 混装。
+ *       GM6020 的反馈 ID(0x205~0x20B) 与 C610/C620(0x201~0x208) 有重叠，混接前需核对。 */
 typedef struct {
     uint8_t     can_ch;
     uint8_t     id;
@@ -62,8 +63,8 @@ void Mo_Init_DJI(void) {
         const DJI_Motor_Cfg_t *c = &dji_cfg[i];
         if (c->can_ch == 0 || c->can_ch > 3 || c->id == 0 || c->id > 8) continue;
 
-        /* 该通道的 C610/C620 类型（同一通道只需设一次，重复设同一值无副作用） */
-        if (c->type == C610 || c->type == C620) Mo_Select_DJI(c->can_ch, c->type);
+        /* 按该电机 ID 记录 C610/C620 类型；同路不同 ID 可分别设成不同型号 */
+        if (c->type == C610 || c->type == C620) Mo_Select_DJI(c->can_ch, c->id, c->type);
 
         Mo_PID_Data *st = DJI_Stat(c->type, c->id, c->can_ch);
         if (st == NULL) continue;

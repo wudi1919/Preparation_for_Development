@@ -193,9 +193,20 @@ void Monitor_Task(void *argument)
  */
 static void Console_PrintDjiSpeed(void)
 {
+    /* Console 显示调试目标 CAN1/ID5，类型按配置表选择 C610 或 C620 */
+    uint8_t pid_type = Mo_Get_C610C620_Type(1U, 5U);
+    const Mo_PID_Data *stat;
+    if (pid_type == C610) {
+        stat = &C610_stat[0][4];
+    } else if (pid_type == C620) {
+        stat = &C620_stat[0][4];
+    } else {
+        return;
+    }
+
     PID_Data snap;
     taskENTER_CRITICAL();
-    snap = C610_stat[0][4].Speed;
+    snap = stat->Speed;
     taskEXIT_CRITICAL();
 
     PID_PFINT(&snap);

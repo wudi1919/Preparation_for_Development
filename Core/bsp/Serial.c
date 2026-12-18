@@ -179,12 +179,16 @@ static void Serial_ParsePidByte(uint8_t byte)
 
     /* 增益合法性检查：防止噪声恰好拼出帧头后写入离谱参数 */
     if (kp >= 0.0f && kp <= 50.0f && ki >= 0.0f && ki <= 50.0f && kd >= 0.0f && kd <= 50.0f) {
-        /* 当前 HW_Config.c 的调试电机：CAN1 / ID5 / C610。
-         * 若以后调试电机换型或换 ID，这里要同步修改。 */
-        if (MotorCtrl_RequestPidConfig(C610, 5U, 1U, kp, ki, kd, 1000.0f, 3000.0f) == 0) {
-            Serial_Printf("OK Kp=%.2f Ki=%.2f Kd=%.2f\r\n", kp, ki, kd);
+        /* 调参目标固定为 CAN1 / ID5，但类型从配置表查，混装 C610/C620 时不会改错 stat */
+        uint8_t pid_type = Mo_Get_C610C620_Type(1U, 5U);
+        if (pid_type == C610 || pid_type == C620) {
+            if (MotorCtrl_RequestPidConfig(pid_type, 5U, 1U, kp, ki, kd, 1000.0f, 3000.0f) == 0) {
+                Serial_Printf("OK Kp=%.2f Ki=%.2f Kd=%.2f\r\n", kp, ki, kd);
+            } else {
+                Serial_Printf("ERR motor busy\r\n");
+            }
         } else {
-            Serial_Printf("ERR motor busy\r\n");
+            Serial_Printf("ERR no C610/C620 motor at CAN1/ID5\r\n");
         }
     }
 

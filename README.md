@@ -1,4 +1,4 @@
-# 电机控制使用说明（大疆 C610 / GM6020 + 达妙 DM，FreeRTOS 版）
+# 电机控制使用说明（大疆 C610 / C620 / GM6020 + 达妙 DM，FreeRTOS 版）
 
 本工程对两类电机提供独立但一致的接口：
 
@@ -48,7 +48,8 @@
 | C620 | `C620` | 电流指令 | `1000` |
 | GM6020 | `GM6020` | 电压指令 | `30000`（约 ±30V 满量程） |
 
-- C610/C620 用 `Mo_Select_DJI(can_ch, C610)` 指定某路 CAN 上的类型。
+- C610/C620 用 `Mo_Select_DJI(can_ch, id, type)` 按每个电机 ID 选择类型；同一路 CAN 的 8 个 ID 可以任意混装 C610/C620，也可以全是其中一种。
+- 同一路 CAN 上每个 ID 必须唯一；C610/C620 共用帧 ID，类型不改变 CAN ID。
 - 速度环 PID 输出限幅（`OutMax`）必须按上表设置，否则扭矩/电压量级不对。
 
 ---
@@ -74,8 +75,11 @@ void Mo_Init_DJI(void);
 // 电机控制周期回调：由 MotorCtrl 任务调用，做 PID 计算 + CAN 发送
 void Mo_Time_Callback_DJI(void);
 
-// 指定某路 CAN 上 C610/C620 的类型（每路只会是其中一种）
-void Mo_Select_DJI(uint8_t can_ch, uint8_t type);
+// 按 CAN 通道 + 电机 ID 设置 C610/C620 类型（同一路可混装）
+void Mo_Select_DJI(uint8_t can_ch, uint8_t id, uint8_t type);
+
+// 查询某个 ID 的 C610/C620 类型（未配置返回 0）
+uint8_t Mo_Get_C610C620_Type(uint8_t can_ch, uint8_t id);
 
 // 速度环目标（RPM，带符号），进入速度环模式
 void Mo_PID_Speed_Control_DJI(uint8_t type, uint8_t id, int16_t speed, uint8_t can_ch);
@@ -107,8 +111,9 @@ void Mo_Set_CtrlMode_DJI(uint8_t type, uint8_t id, uint8_t mode, uint8_t can_ch)
 void PID_config(PID_Data *pid, float kp, float ki, float kd, float out_max, float int_max);
 ```
 
-电机编号约定：GM6020 / C610 每路 CAN 最多 8 个，`id` 为 1~8；
-`id 1~4` 走 CH1，`id 5~8` 走 CH2。
+电机编号约定：C610/C620 每路 CAN 最多 8 台，`id` 为 1~8，可以混合类型；
+`id 1~4` 走第一帧（C610/C620 为 `0x200`），`id 5~8` 走第二帧（`0x1FF`）。
+GM6020 使用 `0x1FE/0x2FE`，但反馈 ID 与 C610/C620 有重叠，同一路混接需避免冲突 ID。
 
 ---
 
@@ -291,15 +296,17 @@ Mo_Set_Gravity_FF_DJI(GM6020, 1, k, phase_deg, 1);
 
 - 帧格式：`0x55 0xAA + Kp_hi Kp_lo + Ki_hi Ki_lo + Kd_hi Kd_lo`（8 字节）
 - 三个 `int16` 大端，值为参数 ×100，范围 0~50
-- 当前调参目标：`C610` / CAN1 / ID5（与 `HW_Config.c` 里的调试电机一致）
-- 调参命令先进入 `motor_cmd_q`，由 MotorCtrl 任务在下一个 20 ms 周期应用到对应的 `C610_stat[0][4].Speed`
+- 调参目标固定为 CAN1 / ID5，类型从配置表查；ID5 配置为 C610 时更新 `C610_stat[0][4].Speed`，配置为 C620 时更新 `C620_stat[0][4].Speed`
+- 调参命令先进入 `motor_cmd_q`，由 MotorCtrl 任务在下一个 20 ms 周期应用中
 - 成功回复 `OK Kp=... Ki=... Kd=...`
 
 ---
 
 ## 8. 注意事项
 
-- 速度环 `OutMax` 必须匹配电机类型（C610=1000 电流 / GM6020=30000 电压），否则量级错乱。
+- C610/C620 混装时每个 ID 仍只能挂一台电机；C610 与 C620 的帧 ID 相同，不要给两台电机分配同一个 ID。
+- GM6020 的反馈 ID（`0x205~0x20B`）与 C610/C620（`0x201~0x208`）重叠，同一路不要在这些重叠 ID 上混接 GM6020 和 C610/C620。
+- 速度环 `OutMax` 必须匹配电机类型（C610/C620=1000 电流 / GM6020=30000 电压），否则量级错乱。
 - 位置环参数（`Mo_PID_Position_Config_DJI`）和重力前馈（`Mo_Set_Gravity_FF_DJI`）当前为保守占位值，**需按实际负载/机构实测标定**。
 - 只在 MotorCtrl 任务里调用 `Mo_PID_Callbakc_DJI` / `Mo_Time_Callback_DJI/DM`；其他任务不要直接操作 CAN 或调用周期回调。
 - 增量角度环天然支持多圈（超 360°），由内部累计角度实现，不会丢圈。

@@ -16,16 +16,17 @@
 /* C610/GM6020 角度差分测速的一阶低通系数 */
 #define SPEED_DIFF_LPF_ALPHA 0.25f
 
-/* CAN 总线负载：每路最多 8 个大疆电机，id 1~4 或 5~8 需按通道单独配置 */
-static uint8_t CAN_GM6020[3][8];
-static uint8_t CAN_C620_and_C610[3][8];
-
-
+/* 每路最多 8 个大疆电机，按 ID 1~4 / 5~8 分成两个控制帧半区：
+ * [can_ch-1][0] = ID1~4，[can_ch-1][1] = ID5~8。 */
+static uint8_t CAN_GM6020_Cmd[3][2][8];
+static uint8_t CAN_C610C620_Cmd[3][2][8];
 
 Mo_PID_Data GM6020_stat[3][8];
 Mo_PID_Data C620_stat[3][8];
 Mo_PID_Data C610_stat[3][8];
-uint8_t CAN3__C620_and_C610_Type_select[3];
+
+/* 每个通道每个 ID 的 C610/C620 类型；0 表示该 ID 没有配置 C610/C620。 */
+uint8_t DJI_C610C620_Type[3][8];
 /* 电机控制周期回调：由 MotorCtrl 任务调用，做 PID 计算 + CAN 发送。
  * 所有 CAN 通道的电机统一在这里回调，其他通道配置见下方注释。 */
 void Mo_Time_Callback_DJI(void) {
@@ -34,41 +35,51 @@ void Mo_Time_Callback_DJI(void) {
      * 未开启的通道不做 PID 计算、不发报文。 */
     for (uint8_t ch = 1; ch <= 3; ch++) {
         if (!DJI_Can_IsEnabled(ch)) continue;
+        /* 每次调用处理 4 台：先 GM1~4 + C5~8，再 GM5~8 + C1~4，
+         * 这样每路的 C610/C620 ID1~8 都会计算并发送。
+         * C610/C620 的具体类型由 DJI_C610C620_Type 按 ID 决定。 */
         Mo_PID_Callbakc_DJI(ch, 1, 2);
+        Mo_PID_Callbakc_DJI(ch, 2, 1);
     }
     /* ============================================================
      *  Mo_PID_Callbakc_DJI(Can_Ch, GM6020_Ch, C620_And_C610_Ch) 参数含义：
      *    Can_Ch           CAN 外设 1/2/3（对应 hfdcan1/2/3）
      *    GM6020_Ch        1=发 0x1FE(ID1~4)   2=发 0x2FE(ID5~8)
      *    C620_And_C610_Ch 1=发 0x200(ID1~4)   2=发 0x1FF(ID5~8)
-     *  某一路的电机编号段不同时，需要单独改这里的第 2/3 个参数。
      * ============================================================ */
 }
 
 
-void Mo_Select_DJI(uint8_t Can_Ch,uint8_t type) {
-    CAN3__C620_and_C610_Type_select[Can_Ch-1] = type;
+/* 按 CAN 通道和电机 ID 设置 C610/C620 类型；同一路 CAN 的每个 ID 可独立选择。 */
+void Mo_Select_DJI(uint8_t Can_Ch, uint8_t id, uint8_t type) {
+    if (Can_Ch < 1 || Can_Ch > 3 || id < 1 || id > 8) return;
+    if (type != C610 && type != C620) return;
+    DJI_C610C620_Type[Can_Ch - 1][id - 1] = type;
+}
+
+uint8_t Mo_Get_C610C620_Type(uint8_t Can_Ch, uint8_t id) {
+    if (Can_Ch < 1 || Can_Ch > 3 || id < 1 || id > 8) return 0U;
+    return DJI_C610C620_Type[Can_Ch - 1][id - 1];
 }
 
 void Mo_Set_current_DJI(uint8_t type,uint8_t id,int16_t current,uint8_t can_Ch) {
     /* 越界/非法保护 */
     if (can_Ch == 0 || can_Ch > 3 || id == 0 || id > 8) return;
 
+    uint8_t half = (uint8_t)((id - 1U) >> 2);             /* 0: ID1~4, 1: ID5~8 */
+    uint8_t slot = (uint8_t)((id - 1U) & 0x03U);          /* 0~3 */
     uint8_t *buf;
     if (type == GM6020) {
-        buf = CAN_GM6020[can_Ch - 1];
+        buf = CAN_GM6020_Cmd[can_Ch - 1][half];
     } else if (type == C610 || type == C620) {
-        buf = CAN_C620_and_C610[can_Ch - 1];
+        buf = CAN_C610C620_Cmd[can_Ch - 1][half];
     } else {
         return;
     }
 
-    /* 每帧 8 字节 = 4 个电机（int16 × 4）。
-     * id 1~4 走 CH1（槽 0~3），id 5~8 走 CH2（也映射到槽 0~3）。
-     * 实际使用只会用到 CH1 或 CH2 其中一个，所以共用一个缓冲不冲突。 */
-    uint8_t slot = (id - 1) & 0x03;                       /* 0~3 */
-    buf[slot * 2]     = (uint8_t)((uint16_t)current >> 8);  /* 高字节在前（大端） */
-    buf[slot * 2 + 1] = (uint8_t)current;                   /* 低字节在后 */
+    /* 每帧 8 字节 = 4 台电机（int16 × 4），高字节在前 */
+    buf[slot * 2]     = (uint8_t)((uint16_t)current >> 8);
+    buf[slot * 2 + 1] = (uint8_t)current;
 }
 
 void Mo_Callback_DJI(uint8_t Can_Ch,uint8_t GM6020_Ch,uint8_t C620_And_C610_Ch) {
@@ -81,18 +92,20 @@ void Mo_Callback_DJI(uint8_t Can_Ch,uint8_t GM6020_Ch,uint8_t C620_And_C610_Ch) 
         default: hfdcan = &hfdcan3; break;
     }
 
-    uint8_t ch = Can_Ch - 1;
+    uint8_t ch = Can_Ch - 1U;
 
     /* GM6020：CH1 0x1FE / CH2 0x2FE */
-    switch (GM6020_Ch) {
-        case 1: fdcanx_send_data(hfdcan, GM6020_IDE_CH1, CAN_GM6020[ch], 8); break;
-        case 2: fdcanx_send_data(hfdcan, GM6020_IDE_CH2, CAN_GM6020[ch], 8); break;
+    if (GM6020_Ch == 1U || GM6020_Ch == 2U) {
+        fdcanx_send_data(hfdcan,
+                         (GM6020_Ch == 1U) ? GM6020_IDE_CH1 : GM6020_IDE_CH2,
+                         CAN_GM6020_Cmd[ch][GM6020_Ch - 1U], 8);
     }
 
-    /* C610/C620：CH1 0x200 / CH2 0x1FF */
-    switch (C620_And_C610_Ch) {
-        case 1: fdcanx_send_data(hfdcan, C610_IDE_CH1, CAN_C620_and_C610[ch], 8); break;
-        case 2: fdcanx_send_data(hfdcan, C610_IDE_CH2, CAN_C620_and_C610[ch], 8); break;
+    /* C610/C620：CH1 0x200 / CH2 0x1FF；两半区使用独立缓冲 */
+    if (C620_And_C610_Ch == 1U || C620_And_C610_Ch == 2U) {
+        fdcanx_send_data(hfdcan,
+                         (C620_And_C610_Ch == 1U) ? C610_IDE_CH1 : C610_IDE_CH2,
+                         CAN_C610C620_Cmd[ch][C620_And_C610_Ch - 1U], 8);
     }
 }
 
@@ -227,9 +240,10 @@ void Mo_PID_Callbakc_DJI(uint8_t Can_Ch,uint8_t GM6020_Ch,uint8_t C620_And_C610_
         Mo_PID_Speed_Calc_DJI(&GM6020_stat[ch][gid - 1], GM6020, gid, Can_Ch);
 
         uint8_t cid = c_base + i;
-        if (CAN3__C620_and_C610_Type_select[ch] == C610) {
+        uint8_t ctype = DJI_C610C620_Type[ch][cid - 1U];
+        if (ctype == C610) {
             Mo_PID_Speed_Calc_DJI(&C610_stat[ch][cid - 1], C610, cid, Can_Ch);
-        } else if (CAN3__C620_and_C610_Type_select[ch] == C620) {
+        } else if (ctype == C620) {
             Mo_PID_Speed_Calc_DJI(&C620_stat[ch][cid - 1], C620, cid, Can_Ch);
         }
     }
