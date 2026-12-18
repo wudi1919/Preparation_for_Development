@@ -489,3 +489,20 @@ if (RemoteControl_IsConnected()) {
 | USART10 外设初始化 | [usart.c](Core/Src/usart.c) |
 | 串口 HAL 回调转发 | [Serial.c](Core/bsp/Serial.c) |
 | RC 任务 / CRSF 解析 | [rtos_tasks.c](Core/rtos/rtos_tasks.c) / [Remote_Control.c](Core/remote_control/Remote_Control.c) |
+
+---
+
+## 12. 报警类型（蜂鸣器）
+
+当前蜂鸣器只有以下动作：
+
+| 报警类型 | 触发条件 | 声音节奏 | 解除/结束 |
+|---|---|---|---|
+| 上电提示音 | 上电初始化完成后、FreeRTOS 调度器启动前 | `Buzzer_Alarm(100, 2)`：响 100ms、停 100ms，共 2 次，约 400ms，阻塞执行 | 自动结束 |
+| DM 链路故障报警 | 已配置的 DM 电机连续两个 100ms 窗口没有收到 `ERR=1` 反馈，置该电机 `link_fault=1`；存在任一故障时 `g_dm_motor_fault=1` | Monitor 任务执行 `Buzzer_Alarm(100, 4)`：响 100ms、停 100ms，共 4 次，然后停顿 500ms；故障未消除则重复 | 故障电机连续收到 2 帧 `ERR=1` 后清除 `link_fault`；全部清除后 `g_dm_motor_fault=0`，Monitor 完成当前一轮后停止 |
+| DJI 电机掉线报警 | 当前未实现 | 无 | — |
+
+- DM 报警只在 `Core/rtos/rtos_tasks.c` 的 Monitor 任务中触发；蜂鸣器驱动在 `Core/Hardware/Buzzer.c`（TIM12_CH2 / PB15），上电默认静音。
+- 如果 `HW_Config.c` 的 DM 配置表为空，不会产生 DM 报警；DJI 没有未接/掉线报警。
+- 报警节奏宏：`DM_ALARM_BEEP_MS=100`、`DM_ALARM_BEEP_TIMES=4`、`DM_ALARM_PAUSE_MS=500`。
+- 上电提示音在 `Core/Src/main.c`，在调度器启动前调用；DM 报警由 Monitor 任务在调度器启动后控制。
