@@ -4,6 +4,7 @@
 
 #include "Buzzer.h"
 #include "bsp_delay.h"
+#include "cmsis_os2.h"
 
 static uint32_t beep_tick = 0;
 static uint16_t beep_ms   = 0;
@@ -25,18 +26,28 @@ void Buzzer_Off(void)
     __HAL_TIM_SET_COMPARE(&htim12, TIM_CHANNEL_2, 0);      // 0 占空比，静音
 }
 
+/* 任务里必须让出 CPU，调度器启动前（启动提示音）才允许忙等。 */
+static void Buzzer_DelayMs(uint32_t ms)
+{
+    if (osKernelGetState() == osKernelRunning) {
+        osDelay(ms);
+    } else {
+        Delay_ms(ms);
+    }
+}
+
 void Buzzer_Beep(uint16_t ms)
 {
     Buzzer_On();
-    Delay_ms(ms);
+    Buzzer_DelayMs(ms);
     Buzzer_Off();
 }
 
 void Buzzer_Alarm(uint8_t ms ,uint8_t Times) {
     for(uint8_t i=0;i<Times;i++) {
         Buzzer_On();
-        Delay_ms(ms);
+        Buzzer_DelayMs(ms);
         Buzzer_Off();
-        Delay_ms(ms);
+        Buzzer_DelayMs(ms);
     }
 }

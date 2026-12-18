@@ -193,3 +193,21 @@ void Mo_Init(void) {
     Mo_Init_DJI();   /* 大疆：按表配置 + 通道使能 */
     Mo_Init_DM();    /* 达妙：按表配置 + 使能 + 通道使能 */
 }
+
+/* ==================== DM 配置表只读访问 ==================== */
+uint32_t HW_DM_Config_Count(void)
+{
+    return (uint32_t)DM_CFG_NUM;
+}
+
+uint8_t HW_DM_Config_Get(uint32_t index, uint8_t *can_ch, uint16_t *can_id)
+{
+    if (index >= DM_CFG_NUM) return 0U;
+
+    const DM_Motor_Cfg_t *c = &dm_cfg[index];
+    if (c->can_ch < 1U || c->can_ch > 3U || c->idx > 7U) return 0U;
+
+    if (can_ch != NULL) *can_ch = c->can_ch;
+    if (can_id != NULL) *can_id = (uint16_t)(c->idx + 1U);
+    return 1U;
+}

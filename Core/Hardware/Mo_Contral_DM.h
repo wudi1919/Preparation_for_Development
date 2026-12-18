@@ -106,6 +106,13 @@ typedef struct  {
     float tor_nm;               /* 力矩 N·m */
     uint8_t err;                /* 错误码：0=失能 1=使能 5=传感器 8=过压 9=欠压 A=过流 */
     uint8_t fb_valid;           /* 1 = 收到过有效反馈 */
+
+    /* 链路监视：反馈中断和 MotorCtrl 共同维护。
+     * ERR=1 才代表已使能；link_retry_sent 保证一次失联只补发一次使能。 */
+    volatile uint32_t last_en_fb_tick;  /* 最近一次 ERR=1 反馈时刻 */
+    uint8_t  link_started;              /* 链路计时已启动 */
+    volatile uint8_t link_retry_sent;   /* 本次失联已经补发过一次使能 */
+    volatile uint8_t link_fault;        /* 电机失效标志（锁存） */
 } DM_Mo_Data;
 
 /* 1E / 2E 两套协议实例（定义在 Mo_Contral_DM.c） */
@@ -114,6 +121,9 @@ extern const DM_Protocol_t DM_Protocol_2E;
 
 /* 全部电机状态（定义在 Mo_Contral_DM.c） */
 extern DM_Mo_Data Mo_Setting[3][8];
+
+/* 任一 DM 电机失效（置位后锁存，供任务层报警） */
+extern volatile uint8_t g_dm_motor_fault;
 
 /* 按编码器类型索引协议，未知类型按 2E 返回 */
 const DM_Protocol_t *DM_Get_Protocol(DM_Encoder_Type enc);
@@ -167,6 +177,10 @@ void DM_Set_CtrlMode(uint8_t id, uint8_t mode, uint8_t can_ch);
 
 /* 读取多圈累计角度（度，可超 360） */
 float DM_Pos_MultiTurn_Deg(uint8_t id, uint8_t can_ch);
+
+/* DM 反馈超时：控制周期 20ms，连续 5 个周期没有 ERR=1 反馈即认为失联，
+ * 补发一次使能后再等一个窗口，仍无已使能反馈就置失效标志。 */
+#define DM_LINK_TIMEOUT_MS 100U
 
 /* ---------------- 周期任务 ---------------- */
 

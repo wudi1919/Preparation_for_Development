@@ -12,6 +12,10 @@
 - IWDG 改由 Monitor 任务喂狗，初始化阶段在关键阻塞段前后显式补喂
 
 ### 修复
+- DM 电机链路监视：取消周期性使能重发，改为无 `ERR=1` 反馈时补发一次；仍无已使能反馈则置失效标志
+  （MotorCtrl 按 `HW_Config.c` 的 DM 配置表定向检查，运行中持续检测）
+- DM 失效报警：Monitor 任务检测到失效标志后蜂鸣器响 4 次并停顿，Buzzer 任务内延时改用 `osDelay`
+- Console 的 DM 遥测改为读取配置表第一个 DM 电机，不再固定看 CAN1/ID1
 - 串口 PID 调参目标由旧 `C620`（CAN1/ID5）修正为当前调试电机 `C610`（CAN1/ID5）
 - BMI088 微秒延时改用 DWT 周期计数器，修复 FreeRTOS 调度器启动前 SysTick 未启动导致的初始化卡死
   （上电实测卡在 `BMI088_delay_us`）

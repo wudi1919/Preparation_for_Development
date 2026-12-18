@@ -108,10 +108,11 @@ const DM_Protocol_t DM_Protocol_2E = {
 /* 全部电机状态：索引约定见头文件（[CAN 通道][电机下标]） */
 DM_Mo_Data Mo_Setting[3][8];
 
+/* 任一 DM 电机失效标志：供任务层报警；当前为锁存，需复位清除。 */
+volatile uint8_t g_dm_motor_fault = 0U;
+
 /* MIT 发送缓冲：每路 8 台 × 8 字节，模仿 DJI 的“先写缓冲、再统一发送” */
 static uint8_t CAN_DM[3][8][8];
-/* 未收到反馈时的使能重发计数（每 25 个周期 = 500ms 重发一次使能帧） */
-static uint16_t dm_enable_try[3][8];
 
 /* 按编码器类型索引协议 */
 const DM_Protocol_t *DM_Get_Protocol(DM_Encoder_Type enc)
@@ -423,16 +424,11 @@ void Mo_Time_Callback_DM(void)
             if (m->p_max <= 0.0f || m->v_max <= 0.0f || m->t_max <= 0.0f) continue; /* 量程未标定 */
 
             if (!m->fb_valid) {
-                /* 尚未收到反馈：交替发“零力矩 MIT”和“使能帧”。
-                 * 达妙电机收到帧才回反馈；若上电瞬间使能帧丢了（总线毛刺/电机未上电），
-                 * 只发零力矩会让电机一直保持失能、永远不反馈，所以每 500ms 补发一次使能。 */
-                if (++dm_enable_try[ci][i] >= 25) {
-                    dm_enable_try[ci][i] = 0;
-                    DM_Enable_Motor((uint8_t)(ci + 1), m->can_id);
-                } else {
-                    DM_Pack_MIT(m, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, CAN_DM[ci][i]);
-                    fdcanx_send_data(h, (uint16_t)(m->proto->bar_mit + m->can_id), CAN_DM[ci][i], 8);
-                }
+                /* 尚未收到反馈：只发零力矩，不在这里周期性补发使能。
+                 * 使能补发/失效判定由 MotorCtrl 按 HW_Config 的 DM 配置表统一处理，
+                 * 这样每台电机在一次失联中最多补发一次。 */
+                DM_Pack_MIT(m, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, CAN_DM[ci][i]);
+                fdcanx_send_data(h, (uint16_t)(m->proto->bar_mit + m->can_id), CAN_DM[ci][i], 8);
                 continue;
             }
 

@@ -220,6 +220,12 @@ void Can_Data_Processing_DM(uint8_t Can_Ch) {
         m->tor_nm   = tor;
         m->err      = (uint8_t)((rx_data[0] >> m->proto->fb_err_shift) & 0x0F);
 
+        /* 只有 ERR=1 才算“已使能”的确认反馈；记录时刻用于 MotorCtrl 的链路监视。 */
+        if (m->err == 1U) {
+            m->last_en_fb_tick = HAL_GetTick();
+            m->link_retry_sent = 0U;
+        }
+
         /* 速度环反馈：输出轴 rad/s → RPM */
         m->PID_Data.Speed.Actual = vel * DM_RADS2RPM;
         return;

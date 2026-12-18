@@ -25,10 +25,10 @@
 
 | 任务 | 触发/周期 | 优先级（CMSIS） | 栈 | 主要职责 |
 |---|---|---|---|---|
-| MotorCtrl | 20 ms，`osDelayUntil` | `osPriorityHigh` (40) | 768 词 / 3072 B | `Mo_Time_Callback_DJI/DM`、PID/轨迹；**所有 CAN 发送的唯一所有者**；消费 `motor_cmd_q`；保留 300 ms DM 使能补发 |
+| MotorCtrl | 20 ms，`osDelayUntil` | `osPriorityHigh` (40) | 768 词 / 3072 B | `Mo_Time_Callback_DJI/DM`、PID/轨迹；**所有 CAN 发送的唯一所有者**；消费 `motor_cmd_q`；DM 链路监视（100ms 无 ERR=1 反馈补发一次，再超时置失效标志） |
 | RC | USART10 stream 阻塞（10 ms 超时） | `osPriorityAboveNormal` (32) | 512 词 / 2048 B | CRSF 解析、链路超时状态 |
 | IMU | 100 ms，`osDelayUntil` | `osPriorityNormal` (24) | 512 词 / 2048 B | BMI088 采样、零偏补偿、姿态解算 |
-| Monitor | 100 ms | `osPriorityBelowNormal` (16) | 256 词 / 1024 B | 喂 IWDG1 |
+| Monitor | 100 ms | `osPriorityBelowNormal` (16) | 256 词 / 1024 B | 喂 IWDG1；DM 失效时蜂鸣器报警（4 次 + 停顿） |
 | Console | 10 ms | `osPriorityLow` (8) | 1024 词 / 4096 B | UART7 调参帧解析、遥测打印、调参入队 |
 
 - 5 个业务任务栈合计 12,288 B，`configTOTAL_HEAP_SIZE = 24,576`；此外还有 FreeRTOS 的 Idle、Timer Service 系统任务。
@@ -379,7 +379,7 @@ ref += clamp(target - ref, ±step);        // 目标做成斜坡
 
 - `p_max / v_max / t_max` 必须与调试助手「控制幅值」一致，否则反馈反算和 MIT 打包整体成比例偏。
 - MIT 的 `p_des` 只能表示 **±p_max**（12.5 rad ≈ ±716°），**单次增量超过约 716° 会被截断**；多圈要分多次增量。
-- 电机靠「收到帧才回反馈」，未收到反馈时固件每 500ms 自动补发一次使能帧，避免上电丢帧后死锁。
+- 电机靠「收到帧才回反馈」。运行中按 `ERR=1` 的已使能反馈持续监视；超过 100ms 没有收到时补发一次使能，再等一个窗口仍没有就置电机失效标志（锁存）。Monitor 任务检测到该标志后会驱动蜂鸣器响 4 次并停顿。
 - 同一台电机不要同时开 MCU 侧 PID 和 `kp_mit/kd_mit`，两套环会互相打架。
 - 达妙出厂是经典 CAN 1 Mbps 标准帧，总线配置用 `bsp_can_switch(&hfdcanX, CAN_CLASS, CAN_BR_1M)`。
 

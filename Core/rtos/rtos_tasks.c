@@ -26,6 +26,13 @@
 #include "bsp_wdg.h"
 #include "BMI088driver.h"
 #include "imu_quaternion.h"
+#include "HW_Config.h"
+#include "Buzzer.h"
+
+/* DM 失效报警节奏：Buzzer_Alarm 内部响/停各 100ms，共 4 次，之后停顿。 */
+#define DM_ALARM_BEEP_MS     100U
+#define DM_ALARM_BEEP_TIMES  4U
+#define DM_ALARM_PAUSE_MS    500U
 
 /* ---------------- 电机命令队列 ---------------- */
 typedef struct {
@@ -88,6 +95,42 @@ static void MotorCtrl_ApplyPidConfig(const MotorPidConfigCmd_t *cmd)
     PID_config(&stat->Speed, cmd->kp, cmd->ki, cmd->kd, cmd->out_max, cmd->int_max);
 }
 
+/* ---------------- DM 链路监视 ----------------
+ * 按 HW_Config 的 DM 配置表逐个目标检查（每 20ms 调一次）：
+ *   1) 超过 DM_LINK_TIMEOUT_MS 没有收到 ERR=1（已使能）反馈 -> 补发一次使能；
+ *   2) 补发后仍超过一个窗口没有 ERR=1 反馈 -> 置电机失效标志（锁存）。
+ * 注意不是看到任意反馈就算成功；DM 在无反馈/回复写 ERR=0 时都不算使能确认。
+ */
+static void DM_LinkCheck(void)
+{
+    uint32_t now = HAL_GetTick();
+
+    for (uint32_t i = 0U; i < HW_DM_Config_Count(); i++) {
+        uint8_t can_ch;
+        uint16_t motor_id;
+        if (!HW_DM_Config_Get(i, &can_ch, &motor_id)) continue;
+
+        DM_Mo_Data *m = &Mo_Setting[can_ch - 1U][motor_id - 1U];
+
+        if (!m->link_started) {
+            m->link_started = 1U;
+            m->last_en_fb_tick = now;
+        }
+        if (m->link_fault) continue;
+
+        if ((uint32_t)(now - m->last_en_fb_tick) >= DM_LINK_TIMEOUT_MS) {
+            if (!m->link_retry_sent) {
+                DM_Enable_Motor(can_ch, motor_id);
+                m->link_retry_sent = 1U;
+                m->last_en_fb_tick = now;   /* 开始等待补发后的 ERR=1 确认 */
+            } else {
+                m->link_fault = 1U;
+                g_dm_motor_fault = 1U;
+            }
+        }
+    }
+}
+
 /* ---------------- MotorCtrl 任务 ----------------
  * 替代原 TIM17 20ms 中断回调，并接管所有 CAN 发送。
  * 本任务不做串口打印、不阻塞在锁上。
@@ -97,7 +140,6 @@ void MotorCtrl_Task(void *argument)
     (void)argument;
 
     uint32_t wake_tick = osKernelGetTickCount();
-    uint32_t dm_enable_cnt = 0U;
 
     for (;;) {
         /* 1. 消费命令队列：当前仅承接串口 PID 调参，以后可扩展 */
@@ -106,13 +148,8 @@ void MotorCtrl_Task(void *argument)
             MotorCtrl_ApplyPidConfig(&cmd);
         }
 
-        /* 2. 保留原主循环里的 DM 使能补发：每 300ms（15 × 20ms）一次 */
-        if (++dm_enable_cnt >= 15U) {
-            dm_enable_cnt = 0U;
-            if (Mo_Setting[0][0].err != 1U) {
-                DM_Enable_Motor(1U, 1U);
-            }
-        }
+        /* 2. DM 链路监视：补发最多一次，仍未确认则置失效标志 */
+        DM_LinkCheck();
 
         /* 3. 原 TIM17 回调内容：PID + CAN 发送 */
         Mo_Time_Callback_DJI();
@@ -165,12 +202,23 @@ void IMU_Task(void *argument)
 
 /* ---------------- Monitor 任务 ----------------
  * 替代原 TIM14 的喂狗分支。初始化阶段由 main 显式喂狗过渡到调度器启动。
+ * FreeRTOS 下 main 的 while(1) 不再执行，因此把原定放在 main 中的
+ * DM 电机失效检测/蜂鸣器报警放到这个系统监控任务里。
  */
 void Monitor_Task(void *argument)
 {
     (void)argument;
 
     for (;;) {
+        if (g_dm_motor_fault) {
+            /* 蜂鸣器连续响 4 次（Buzzer_Alarm 任务内用 osDelay），再停顿后检查下一次 */
+            bsp_wdg_feed();
+            Buzzer_Alarm(DM_ALARM_BEEP_MS, DM_ALARM_BEEP_TIMES);
+            osDelay(DM_ALARM_PAUSE_MS);
+            bsp_wdg_feed();
+            continue;
+        }
+
         bsp_wdg_feed();
         osDelay(100U);
     }
@@ -192,6 +240,8 @@ static void Console_PrintDjiSpeed(void)
 
 static void Console_PrintDmDemo(void)
 {
+    uint8_t can_ch;
+    uint16_t motor_id;
     float inc_start_deg;
     float pos_target_deg;
     float pos_multiturn_rad;
@@ -199,8 +249,13 @@ static void Console_PrintDmDemo(void)
     float tor_nm;
     uint8_t err;
 
+    /* 取配置表第一个 DM 电机；没有配置就不打印，不再固定看 CAN1/ID1 */
+    if (!HW_DM_Config_Get(0U, &can_ch, &motor_id)) {
+        return;
+    }
+
     taskENTER_CRITICAL();
-    const DM_Mo_Data *m = &Mo_Setting[0][0];
+    const DM_Mo_Data *m = &Mo_Setting[can_ch - 1U][motor_id - 1U];
     inc_start_deg    = m->PID_Data.IncStartDeg;
     pos_target_deg   = m->PID_Data.PosTargetDeg;
     pos_multiturn_rad = m->pos_multiturn_rad;
