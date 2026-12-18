@@ -405,6 +405,14 @@ static void DM_Traj_Step(DM_Mo_Data *m, float dt, float *p_des, float *v_des)
     *v_des = v * DM_DEG2RAD;
 }
 
+/* 判断链路是否掉线：超过 DM_LINK_TIMEOUT_MS 没有收到 ERR=1 反馈。
+ * 用无符号差并排除时间戳比 now 还新的情况，避免刚收到的反馈被误判成掉线。 */
+static uint8_t DM_IsLinkOffline(const DM_Mo_Data *m, uint32_t now)
+{
+    uint32_t elapsed = (uint32_t)(now - m->last_en_fb_tick);
+    return (elapsed >= DM_LINK_TIMEOUT_MS && elapsed < 0x80000000U) ? 1U : 0U;
+}
+
 /* 【周期回调】由 MotorCtrl 任务调用，周期必须与 PID dt（20ms）一致。
  * 速度模式 → 发 0x200+ID 的速度帧（电机内部速度环）；
  * 定角度/增量 → MCU 只做斜坡，MIT 帧里带电机内部 Kp/Kd 做位置保持。
@@ -426,8 +434,9 @@ void Mo_Time_Callback_DM(void)
             if (m->proto == NULL) continue;
             if (m->p_max <= 0.0f || m->v_max <= 0.0f || m->t_max <= 0.0f) continue; /* 量程未标定 */
 
-            /* 链路监视：100ms 内没有 ERR=1 反馈 -> 视为掉线，发一次使能；
-             * 第二次超时仍无 ERR=1 -> 置失效标志（但有失效标志期间仍继续每 100ms 补发使能）。
+            /* 链路监视：掉线判定只由 DM_IsLinkOffline() 在一处完成；
+             * 掉线时就在这个分支里补发使能，在线时不发。
+             * 第二次掉线窗口仍无 ERR=1 就置失效标志；失效期间继续每 100ms 补发使能。
              * 失效后连续收到 2 帧 ERR=1 -> 清除该电机 link_fault，恢复正常控制并停止发使能。 */
             if (!m->link_started) {
                 m->link_started = 1U;
@@ -438,19 +447,15 @@ void Mo_Time_Callback_DM(void)
                 m->link_retry_sent = 0U;
                 m->err1_streak = 0U;
             }
-            /* 反馈中断可能刚把时间戳更新到 now 之后，直接用无符号差会下溢成超大值；
-             * 用 < 0x80000000 排除这种“时间戳比 now 还新”的假超时。 */
-            uint32_t elapsed = (uint32_t)(now - m->last_en_fb_tick);
-            if (elapsed >= DM_LINK_TIMEOUT_MS && elapsed < 0x80000000U) {
+            if (DM_IsLinkOffline(m, now)) {
                 if (!m->link_fault && m->link_retry_sent) {
                     m->link_fault = 1U;
                     m->err1_streak = 0U;
                 }
-                if (m->link_fault || !m->link_retry_sent) {
-                    DM_Enable_Motor((uint8_t)(ci + 1U), m->can_id);
-                    m->link_retry_sent = 1U;
-                    m->last_en_fb_tick = now;
-                }
+                /* 掉线时统一在这里发使能帧 */
+                DM_Enable_Motor((uint8_t)(ci + 1U), m->can_id);
+                m->link_retry_sent = 1U;
+                m->last_en_fb_tick = now;
             }
             if (m->link_fault) {
                 any_fault = 1U;
