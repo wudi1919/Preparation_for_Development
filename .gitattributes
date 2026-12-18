@@ -1,0 +1,4 @@
+# 统一文本文件的行尾为 LF。
+# CubeMX 重新生成的 .c/.h 也使用 LF；固定下来后，Windows 上的 core.autocrlf
+# 不会再把这些文件显示成“只有行尾差异”的修改。
+* text=auto eol=lf
