@@ -50,39 +50,27 @@ void BMI088_delay_ms(uint16_t ms)
 * @brief:      	BMI088_delay_us(uint16_t us)
 * @param:       us - 要延迟的微秒数
 * @retval:     	void
-* @details:    	微秒级延迟函数，使用SysTick定时器实现
+* @details:    	微秒级延迟函数，使用 DWT 周期计数器实现
 ************************************************************************
 **/
 void BMI088_delay_us(uint16_t us)
 {
+    static uint8_t dwt_ready = 0U;
 
-    uint32_t ticks = 0;
-    uint32_t told = 0;
-    uint32_t tnow = 0;
-    uint32_t tcnt = 0;
-    uint32_t reload = 0;
-    reload = SysTick->LOAD;
-    ticks = us * 480;
-    told = SysTick->VAL;
-    while (1)
+    /* FreeRTOS 接管 SysTick 后，调度器启动前 SysTick 不计数；
+     * 这里改用 DWT 周期计数器，不再依赖 SysTick->VAL。 */
+    if (!dwt_ready)
     {
-        tnow = SysTick->VAL;
-        if (tnow != told)
-        {
-            if (tnow < told)
-            {
-                tcnt += told - tnow;
-            }
-            else
-            {
-                tcnt += reload - tnow + told;
-            }
-            told = tnow;
-            if (tcnt >= ticks)
-            {
-                break;
-            }
-        }
+        CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+        DWT->CYCCNT = 0U;
+        DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+        dwt_ready = 1U;
+    }
+
+    uint32_t start = DWT->CYCCNT;
+    uint32_t ticks = (uint32_t)us * (SystemCoreClock / 1000000U);
+    while ((DWT->CYCCNT - start) < ticks)
+    {
     }
 }
 /**

@@ -13,6 +13,8 @@
 
 ### 修复
 - 串口 PID 调参目标由旧 `C620`（CAN1/ID5）修正为当前调试电机 `C610`（CAN1/ID5）
+- BMI088 微秒延时改用 DWT 周期计数器，修复 FreeRTOS 调度器启动前 SysTick 未启动导致的初始化卡死
+  （上电实测卡在 `BMI088_delay_us`）
 - 同步更新 README 的 FreeRTOS 任务架构、串口调参目标、看门狗和 CRSF 解析说明
 
 ## 2026-12-09

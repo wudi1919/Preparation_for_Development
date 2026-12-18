@@ -35,6 +35,7 @@
 - 队列/缓冲：`motor_cmd_q`（CMSIS 消息队列，深 8，Console → MotorCtrl，当前用于 PID 调参）；UART7、USART10 各一个 512 B 静态 stream buffer（中断 → 任务）。
 - 外设归属：SPI2 → IMU、UART7 → Console、USART10 → RC、CAN1/2/3 发送 → MotorCtrl。各外设目前都是单任务所有，因此没有引入互斥锁；电机遥测用短 `taskENTER_CRITICAL` 读取快照。
 - 原来的 TIM14/TIM17 不再启动，TIM4 只作为 CubeMX 生成的 HAL 时基；原 `My_Tim.c` 的回调已被任务替代。
+- FreeRTOS 使用 SysTick 作为系统节拍，调度器启动前 SysTick 不计数；IMU 驱动的微秒延时已改用 DWT `CYCCNT`，不要再使用 `SysTick->VAL` 做延时。
 - 以后如果新增第二个 SPI 设备，或有多个任务都要打印/发 CAN，再给对应总线加事务级互斥锁或日志队列。
 
 ---
