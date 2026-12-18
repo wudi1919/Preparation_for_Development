@@ -111,7 +111,7 @@ typedef struct  {
      * ERR=1 才代表已使能；link_retry_sent 保证一次失联只补发一次使能。 */
     volatile uint32_t last_en_fb_tick;  /* 最近一次 ERR=1 反馈时刻 */
     uint8_t  link_started;              /* 链路计时已启动 */
-    volatile uint8_t link_retry_sent;   /* 本次失联已经补发过一次使能 */
+    volatile uint8_t link_retry_sent;   /* 本次失联已补发过使能(用于置失效判定) */
     volatile uint8_t link_fault;        /* 电机失效标志（连续两帧 ERR=1 可恢复） */
     volatile uint8_t err1_streak;       /* link_fault 期间连续 ERR=1 帧数 */
 } DM_Mo_Data;
@@ -180,8 +180,9 @@ void DM_Set_CtrlMode(uint8_t id, uint8_t mode, uint8_t can_ch);
 float DM_Pos_MultiTurn_Deg(uint8_t id, uint8_t can_ch);
 
 /* DM 反馈超时：控制周期 20ms，连续 5 个周期没有 ERR=1 反馈即认为失联，
- * 补发一次使能后再等一个窗口，仍无已使能反馈就置失效标志。
- * 失效后连续收到 2 帧 ERR=1（使能确认）才清除该电机的 link_fault。 */
+ * 失联期间每 100ms 补发一次使能；第二次超时仍无 ERR=1 就置失效标志，
+ * 失效期间继续每 100ms 补发使能，直到连续收到 2 帧 ERR=1 后清除链路故障。
+ * 在线（ERR=1 反馈有效）时不发送使能帧。 */
 #define DM_LINK_TIMEOUT_MS 100U
 #define DM_RECOVERY_ERR1_FRAMES 2U
 

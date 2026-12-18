@@ -426,9 +426,9 @@ void Mo_Time_Callback_DM(void)
             if (m->proto == NULL) continue;
             if (m->p_max <= 0.0f || m->v_max <= 0.0f || m->t_max <= 0.0f) continue; /* 量程未标定 */
 
-            /* 链路监视：100ms 内没有 ERR=1 反馈 -> 补发一次使能；
-             * 再超时仍无 ERR=1 -> 置失效标志。
-             * 失效后连续收到 2 帧 ERR=1 -> 清除该电机 link_fault，恢复正常控制。 */
+            /* 链路监视：100ms 内没有 ERR=1 反馈 -> 视为掉线，发一次使能；
+             * 第二次超时仍无 ERR=1 -> 置失效标志（但有失效标志期间仍继续每 100ms 补发使能）。
+             * 失效后连续收到 2 帧 ERR=1 -> 清除该电机 link_fault，恢复正常控制并停止发使能。 */
             if (!m->link_started) {
                 m->link_started = 1U;
                 m->last_en_fb_tick = now;
@@ -438,16 +438,18 @@ void Mo_Time_Callback_DM(void)
                 m->link_retry_sent = 0U;
                 m->err1_streak = 0U;
             }
-            if (!m->link_fault) {
-                if ((uint32_t)(now - m->last_en_fb_tick) >= DM_LINK_TIMEOUT_MS) {
-                    if (!m->link_retry_sent) {
-                        DM_Enable_Motor((uint8_t)(ci + 1U), m->can_id);
-                        m->link_retry_sent = 1U;
-                        m->last_en_fb_tick = now;
-                    } else {
-                        m->link_fault = 1U;
-                        m->err1_streak = 0U;
-                    }
+            /* 反馈中断可能刚把时间戳更新到 now 之后，直接用无符号差会下溢成超大值；
+             * 用 < 0x80000000 排除这种“时间戳比 now 还新”的假超时。 */
+            uint32_t elapsed = (uint32_t)(now - m->last_en_fb_tick);
+            if (elapsed >= DM_LINK_TIMEOUT_MS && elapsed < 0x80000000U) {
+                if (!m->link_fault && m->link_retry_sent) {
+                    m->link_fault = 1U;
+                    m->err1_streak = 0U;
+                }
+                if (m->link_fault || !m->link_retry_sent) {
+                    DM_Enable_Motor((uint8_t)(ci + 1U), m->can_id);
+                    m->link_retry_sent = 1U;
+                    m->last_en_fb_tick = now;
                 }
             }
             if (m->link_fault) {
@@ -455,8 +457,8 @@ void Mo_Time_Callback_DM(void)
             }
 
             if (!m->fb_valid) {
-                /* 尚未收到反馈：只发零力矩。使能补发已由上面的链路监视处理，
-                 * 这样每台电机在一次失联中最多补发一次。 */
+                /* 尚未收到反馈：只发零力矩。使能补发由上面的链路监视按超时周期处理，
+                 * 在线（ERR=1 反馈有效）时不发使能帧。 */
                 DM_Pack_MIT(m, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, CAN_DM[ci][i]);
                 fdcanx_send_data(h, (uint16_t)(m->proto->bar_mit + m->can_id), CAN_DM[ci][i], 8);
                 continue;

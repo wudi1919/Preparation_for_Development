@@ -25,7 +25,7 @@
 
 | 任务 | 触发/周期 | 优先级（CMSIS） | 栈 | 主要职责 |
 |---|---|---|---|---|
-| MotorCtrl | 20 ms，`osDelayUntil` | `osPriorityHigh` (40) | 768 词 / 3072 B | `Mo_Time_Callback_DJI/DM`、PID/轨迹；**所有 CAN 发送的唯一所有者**；消费 `motor_cmd_q`；DM 链路监视（100ms 无 ERR=1 反馈补发一次，再超时置失效标志） |
+| MotorCtrl | 20 ms，`osDelayUntil` | `osPriorityHigh` (40) | 768 词 / 3072 B | `Mo_Time_Callback_DJI/DM`、PID/轨迹；**所有 CAN 发送的唯一所有者**；消费 `motor_cmd_q`；DM 链路监视（掉线期间每 100ms 补发使能，在线时不发；两帧 ERR=1 恢复） |
 | RC | USART10 stream 阻塞（10 ms 超时） | `osPriorityAboveNormal` (32) | 512 词 / 2048 B | CRSF 解析、链路超时状态 |
 | IMU | 100 ms，`osDelayUntil` | `osPriorityNormal` (24) | 512 词 / 2048 B | BMI088 采样、零偏补偿、姿态解算 |
 | Monitor | 100 ms | `osPriorityBelowNormal` (16) | 256 词 / 1024 B | 喂 IWDG1；DM 失效时蜂鸣器报警（4 次 + 停顿） |
@@ -379,7 +379,7 @@ ref += clamp(target - ref, ±step);        // 目标做成斜坡
 
 - `p_max / v_max / t_max` 必须与调试助手「控制幅值」一致，否则反馈反算和 MIT 打包整体成比例偏。
 - MIT 的 `p_des` 只能表示 **±p_max**（12.5 rad ≈ ±716°），**单次增量超过约 716° 会被截断**；多圈要分多次增量。
-- 电机靠「收到帧才回反馈」。运行中按 `ERR=1` 的已使能反馈持续监视；超过 100ms 没有收到时补发一次使能，再等一个窗口仍没有就置该电机的失效标志。失效后连续收到 2 帧 `ERR=1` 才会清除该电机的失效标志；全部电机恢复后全局失效标志归零、报警停止。Monitor 任务检测到全局失效标志后会驱动蜂鸣器响 4 次并停顿。
+- 电机靠「收到帧才回反馈」。运行中按 `ERR=1` 的已使能反馈持续监视；超过 100ms 没有收到时视为掉线并补发一次使能，之后每 100ms 继续补发使能（在线时不发使能帧）；第二次超时仍未确认就置该电机的失效标志。失效后连续收到 2 帧 `ERR=1` 才会清除该电机的失效标志；全部电机恢复后全局失效标志归零、报警停止。Monitor 任务检测到全局失效标志后会驱动蜂鸣器响 4 次并停顿。
 - 同一台电机不要同时开 MCU 侧 PID 和 `kp_mit/kd_mit`，两套环会互相打架。
 - 达妙出厂是经典 CAN 1 Mbps 标准帧，总线配置用 `bsp_can_switch(&hfdcanX, CAN_CLASS, CAN_BR_1M)`。
 
