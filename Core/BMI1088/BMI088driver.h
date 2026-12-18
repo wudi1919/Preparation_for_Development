@@ -17,7 +17,6 @@
 #define BMI088_LONG_DELAY_TIME 80
 #define BMI088_COM_WAIT_SENSOR_TIME 150
 
-
 #define BMI088_ACCEL_IIC_ADDRESSE (0x18 << 1)
 #define BMI088_GYRO_IIC_ADDRESSE (0x68 << 1)
 
@@ -32,12 +31,10 @@
 //#define BMI088_GYRO_RANGE_250
 //#define BMI088_GYRO_RANGE_125
 
-
 #define BMI088_ACCEL_3G_SEN 0.0008974358974f
 #define BMI088_ACCEL_6G_SEN 0.00179443359375f
 #define BMI088_ACCEL_12G_SEN 0.0035888671875f
 #define BMI088_ACCEL_24G_SEN 0.007177734375f
-
 
 #define BMI088_GYRO_2000_SEN 0.00106526443603169529841533860381f
 #define BMI088_GYRO_1000_SEN 0.00053263221801584764920766930190693f
@@ -45,8 +42,7 @@
 #define BMI088_GYRO_250_SEN 0.00013315805450396191230191732547673f
 #define BMI088_GYRO_125_SEN 0.000066579027251980956150958662738366f
 
-
-typedef __packed struct BMI088_RAW_DATA
+typedef struct __attribute__((packed)) BMI088_RAW_DATA
 {
     uint8_t status;
     int16_t accel[3];
@@ -62,7 +58,6 @@ typedef struct BMI088_REAL_DATA
     float gyro[3];
     float time;
 } bmi088_real_data_t;
-
 
 enum
 {
@@ -86,16 +81,7 @@ enum
     BMI088_NO_SENSOR = 0xFF,
 };
 
-
-
-
-
-extern uint8_t BMI088_init(void);
-extern uint8_t bmi088_accel_init(void);
-extern uint8_t bmi088_gyro_init(void);
-
-extern void BMI088_read(float gyro[3], float accel[3], float *temperate);
-
-
-
+void BMI088_Start(uint32_t now);
+uint8_t BMI088_Poll(uint32_t now, uint32_t period_ms, bmi088_real_data_t *out);
+extern volatile uint32_t bmi088_errors, bmi088_samples;
 #endif

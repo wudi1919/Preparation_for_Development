@@ -3,6 +3,9 @@
 
 #include <stdint.h>
 
+/* BMI088 读取任务和四元数积分共用同一频率。 */
+#define IMU_SAMPLE_HZ 200U
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -34,7 +37,7 @@ void IMU_Quat_Init(Quaternion_t *q);
 /* Mahony 互补滤波姿态解算（IMU 版：陀螺仪 + 加速度计，无磁力计）
  * gx/gy/gz : 角速度，单位 rad/s
  * ax/ay/az : 加速度，单位 g（内部会归一化，量纲不影响）
- * 注意：调用周期必须与 imu_quaternion.c 里的 IMU_SAMPLE_FREQ 一致 */
+ * 调用频率必须与 IMU_SAMPLE_HZ 一致 */
 void IMU_Quat_Update(Quaternion_t *q, float gx, float gy, float gz,
                      float ax, float ay, float az);
 
@@ -44,11 +47,11 @@ void IMU_Quat_ToEuler(const Quaternion_t *q, EulerAngle_t *e);
 /* 全局 IMU 姿态数据（四元数 + 欧拉角） */
 extern IMU_Attitude_t imu;
 
-/* IMU 初始化：上电静止标定（零偏+参考温度）+ 四元数初始化 */
+/* IMU 初始化：重置标定进度和四元数 */
 void IMU_Init(void);
 
 /* 陀螺仪零偏 + 温度标定（需板子静止） */
-void IMU_Gyro_Calibrate(int samples);
+uint8_t IMU_CalibrateSample(const float gyro[3], float temp);
 
 /* 应用零偏 + 温度补偿 */
 void IMU_Gyro_Compensate(float gyro[3], float temp);

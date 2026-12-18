@@ -1,27 +1,11 @@
-#ifndef BMI088MIDDLEWARE_H
-#define BMI088MIDDLEWARE_H
+#pragma once
+#include <stdint.h>
 
-#include "stdint.h"
-
-#define BMI088_USE_SPI
-//#define BMI088_USE_IIC
-
-extern void BMI088_GPIO_init(void);
-extern void BMI088_com_init(void);
-extern void BMI088_delay_ms(uint16_t ms);
-extern void BMI088_delay_us(uint16_t us);
-
-#if defined(BMI088_USE_SPI)
-extern void BMI088_ACCEL_NS_L(void);
-extern void BMI088_ACCEL_NS_H(void);
-
-extern void BMI088_GYRO_NS_L(void);
-extern void BMI088_GYRO_NS_H(void);
-
-extern uint8_t BMI088_read_write_byte(uint8_t reg);
-
-#elif defined(BMI088_USE_IIC)
-
-#endif
-
-#endif
+typedef enum { SPI_IDLE, SPI_PENDING, SPI_DONE, SPI_FAILED } BMI088_IO;
+void BMI088_BusInit(void);
+void BMI088_BusRecover(void);
+BMI088_IO BMI088_BusState(void);
+/* value == NULL 读取，写入时立即复制 value。接收缓冲区必须持续有效。 */
+void BMI088_Transfer(uint8_t gyro, uint8_t reg, const uint8_t *value,
+                     uint8_t *result, uint8_t length);
+void BMI088_StartSample(uint8_t *accel, uint8_t *gyro, uint8_t *temp);

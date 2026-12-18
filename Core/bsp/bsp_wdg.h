@@ -9,6 +9,23 @@
 extern "C" {
 #endif
 
+#include <stdint.h>
+
+typedef enum {
+    WDG_MOTOR, WDG_IMU, WDG_RC, WDG_CONSOLE, WDG_TASK_COUNT
+} WDG_Task_t;
+
+#define WDG_BIT(task) (1UL << (task))
+extern volatile uint32_t wdg_timeout_mask;
+extern volatile uint32_t wdg_latched_mask;
+extern volatile uint32_t wdg_console_timeouts;
+extern uint32_t wdg_last_fault;
+extern uint32_t wdg_reset_flags;
+
+void WDG_Heartbeat(WDG_Task_t task);
+void WDG_Monitor_Check(void);
+void WDG_ReportReset(void);
+
 /* 初始化调试暂停等 IWDG 相关行为；必须在 main 初始化阶段调用。 */
 void bsp_wdg_init(void);
 

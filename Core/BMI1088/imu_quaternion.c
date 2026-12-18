@@ -1,10 +1,6 @@
 #include "imu_quaternion.h"
 #include <math.h>
-#include "BMI088driver.h"
 
-/* 采样频率（Hz）：必须与调用 IMU_Quat_Update 的实际周期一致。
- * 当前在 100ms（10Hz）分支里调用，所以填 10.0f */
-#define IMU_SAMPLE_FREQ   10.0f
 
 /* Mahony 互补滤波增益：Kp 比例、Ki 积分（2 * 增益） */
 #define IMU_TWO_KP        (2.0f * 0.5f)
@@ -26,29 +22,6 @@ static float calib_temp = 0.0f;        // 标定时的温度 (°C)
  * BMI088 典型约 0.015 °/s/K，换算成 rad/s/°C 约 2.6e-4 */
 #define GYRO_TEMP_COEF  (0.015f * 0.017453293f)
 
-/* 上电静止时调用：采集 N 个样本取平均，得到零偏和参考温度 */
-void IMU_Gyro_Calibrate(int samples)
-{
-    float gyro[3], accel[3], temp;
-    float sum[3] = {0.0f};
-    float tsum = 0.0f;
-
-    for (int i = 0; i < samples; i++)
-    {
-        BMI088_read(gyro, accel, &temp);
-        sum[0] += gyro[0];
-        sum[1] += gyro[1];
-        sum[2] += gyro[2];
-        tsum += temp;
-        HAL_Delay(1);
-    }
-
-    gyro_bias[0] = sum[0] / samples;
-    gyro_bias[1] = sum[1] / samples;
-    gyro_bias[2] = sum[2] / samples;
-    calib_temp   = tsum / samples;
-}
-
 /* 应用零偏 + 温度漂移补偿 */
 void IMU_Gyro_Compensate(float gyro[3], float temp)
 {
@@ -60,9 +33,26 @@ void IMU_Gyro_Compensate(float gyro[3], float temp)
 }
 
 /* IMU 初始化：零偏+温度标定 + 四元数初始化 */
+static unsigned calibration_count;
+
+/* 仅在上电静止标定阶段调用，每次消费一个有效样本。 */
+uint8_t IMU_CalibrateSample(const float gyro[3], float temp)
+{
+    if (calibration_count >= 500U) return 1;
+    if (calibration_count == 0) {
+        gyro_bias[0] = gyro_bias[1] = gyro_bias[2] = calib_temp = 0.0f;
+    }
+    for (unsigned i=0; i<3; ++i) gyro_bias[i] += gyro[i];
+    calib_temp += temp;
+    if (++calibration_count < 500U) return 0;
+    for (unsigned i=0; i<3; ++i) gyro_bias[i] /= calibration_count;
+    calib_temp /= calibration_count;
+    return 1;
+}
+
 void IMU_Init(void)
 {
-    IMU_Gyro_Calibrate(500);
+    calibration_count = 0;
     IMU_Quat_Init(&imu.quat);
 }
 
@@ -108,9 +98,9 @@ void IMU_Quat_Update(Quaternion_t *q, float gx, float gy, float gz,
         /* 积分反馈（Ki > 0 时启用） */
         if (IMU_TWO_KI > 0.0f)
         {
-            integralFBx += IMU_TWO_KI * halfex * (1.0f / IMU_SAMPLE_FREQ);
-            integralFBy += IMU_TWO_KI * halfey * (1.0f / IMU_SAMPLE_FREQ);
-            integralFBz += IMU_TWO_KI * halfez * (1.0f / IMU_SAMPLE_FREQ);
+            integralFBx += IMU_TWO_KI * halfex * (1.0f / IMU_SAMPLE_HZ);
+            integralFBy += IMU_TWO_KI * halfey * (1.0f / IMU_SAMPLE_HZ);
+            integralFBz += IMU_TWO_KI * halfez * (1.0f / IMU_SAMPLE_HZ);
             gx += integralFBx;
             gy += integralFBy;
             gz += integralFBz;
@@ -129,9 +119,9 @@ void IMU_Quat_Update(Quaternion_t *q, float gx, float gy, float gz,
     }
 
     /* 积分四元数变化率：0.5 * q 点乘 w * dt */
-    gx *= (0.5f * (1.0f / IMU_SAMPLE_FREQ));
-    gy *= (0.5f * (1.0f / IMU_SAMPLE_FREQ));
-    gz *= (0.5f * (1.0f / IMU_SAMPLE_FREQ));
+    gx *= (0.5f * (1.0f / IMU_SAMPLE_HZ));
+    gy *= (0.5f * (1.0f / IMU_SAMPLE_HZ));
+    gz *= (0.5f * (1.0f / IMU_SAMPLE_HZ));
     qa = q->q0;
     qb = q->q1;
     qc = q->q2;

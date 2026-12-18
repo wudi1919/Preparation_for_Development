@@ -1,9 +1,9 @@
 //
 // FreeRTOS 底层任务化实现。
 //   MotorCtrl : 20ms，电机 PID/轨迹 + 全部 CAN 发送
-//   RC        : 事件驱动，USART10 CRSF 解析 + 链路超时
-//   IMU       : 100ms，BMI088 读取 + 姿态解算
-//   Monitor   : 100ms，喂 IWDG
+//   RC        : 1ms 非阻塞读取，USART10 CRSF 解析 + 链路超时
+//   IMU       : 5ms，BMI088 读取 + 姿态解算
+//   Monitor   : 20ms 推进蜂鸣器，100ms 喂 IWDG
 //   Console   : 10ms 轮询，UART7 调参解析 + 遥测打印
 //
 // 任务名、优先级、栈大小在 .ioc 的 FreeRTOS.Tasks01 中配置，由 CubeMX 生成创建代码。
@@ -28,6 +28,12 @@
 #include "imu_quaternion.h"
 #include "HW_Config.h"
 #include "Buzzer.h"
+#include "Power_Contral.h"
+#include "bsp_delay.h"
+
+static volatile uint8_t imu_calibrated;
+static volatile uint8_t motors_initialized;
+static volatile uint8_t startup_complete;
 
 /* DM 失效报警节奏：Buzzer_Alarm 内部响/停各 100ms，共 4 次，之后停顿。 */
 #define DM_ALARM_BEEP_MS     100U
@@ -105,8 +111,22 @@ void MotorCtrl_Task(void *argument)
     (void)argument;
 
     uint32_t wake_tick = osKernelGetTickCount();
+    const uint32_t boot_tick = wake_tick;
 
     for (;;) {
+        /* 保留标定、上电使能、两声提示、周期控制的先后顺序。
+         * IMU 故障不能永久阻止独立电机通道启动。 */
+        if (!motors_initialized && (imu_calibrated || BSP_Elapsed(wake_tick, boot_tick, pdMS_TO_TICKS(1600U)))) {
+            Power_Contral(ALL);
+            Mo_Init();
+            motors_initialized = 1;
+        }
+        if (!startup_complete) {
+            WDG_Heartbeat(WDG_MOTOR);
+            wake_tick += pdMS_TO_TICKS(20U);
+            osDelayUntil(wake_tick);
+            continue;
+        }
         /* 1. 消费命令队列：当前仅承接串口 PID 调参，以后可扩展 */
         MotorPidConfigCmd_t cmd;
         while (osMessageQueueGet(motor_cmd_q, &cmd, NULL, 0U) == osOK) {
@@ -117,6 +137,7 @@ void MotorCtrl_Task(void *argument)
          *    DM 链路监视在 Mo_Time_Callback_DM() 的电机遍历里顺带完成。 */
         Mo_Time_Callback_DJI();
         Mo_Time_Callback_DM();
+        WDG_Heartbeat(WDG_MOTOR);
 
         wake_tick += pdMS_TO_TICKS(20U);
         osDelayUntil(wake_tick);
@@ -125,68 +146,75 @@ void MotorCtrl_Task(void *argument)
 
 /* ---------------- RC 任务 ----------------
  * USART10 的 CRSF 字节流已经在中断里写入 stream buffer，
- * 这里阻塞取字节并解析，同时维护链路超时状态。
+ * 这里每个 tick 非阻塞取字节并解析，同时维护链路超时状态。
  */
 void RC_Task(void *argument)
 {
     (void)argument;
 
+    RemoteControl_Init();
     for (;;) {
-        RemoteControl_ReceiveAndParse(10U);
+        RemoteControl_ReceiveAndParse(0U);
         RemoteControl_Task(HAL_GetTick());
+        WDG_Heartbeat(WDG_RC);
+        osDelay(1U);
     }
 }
 
-/* ---------------- IMU 任务 ----------------
- * 替代原 TIM14 的 100ms 分支。
- */
+/* 1ms 推进 SPI 状态，标定时 2ms 一个样本，正常时 5ms 一个样本。 */
+_Static_assert(configTICK_RATE_HZ == 1000U && 1000U % IMU_SAMPLE_HZ == 0U,
+               "IMU polling requires a 1ms tick and integral sample period");
+
 void IMU_Task(void *argument)
 {
     (void)argument;
-
-    uint32_t wake_tick = osKernelGetTickCount();
-
+    bmi088_real_data_t data = {0};
+    IMU_Init();
+    BMI088_Start(osKernelGetTickCount());
     for (;;) {
-        float gyro[3];
-        float accel[3];
-        float temp;
-
-        BMI088_read(gyro, accel, &temp);
-        IMU_Gyro_Compensate(gyro, temp);
-        IMU_Quat_Update(&imu.quat,
-                        gyro[0], gyro[1], gyro[2],
-                        accel[0], accel[1], accel[2]);
-        IMU_Quat_ToEuler(&imu.quat, &imu.angle);
-
-        wake_tick += pdMS_TO_TICKS(100U);
-        osDelayUntil(wake_tick);
+        uint32_t period = imu_calibrated ? 1000U / IMU_SAMPLE_HZ : 2U;
+        if (BMI088_Poll(osKernelGetTickCount(), period, &data)) {
+            if (!imu_calibrated) {
+                imu_calibrated = IMU_CalibrateSample(data.gyro, data.temp);
+            } else {
+                IMU_Gyro_Compensate(data.gyro, data.temp);
+                IMU_Quat_Update(&imu.quat, data.gyro[0], data.gyro[1], data.gyro[2],
+                                data.accel[0], data.accel[1], data.accel[2]);
+                IMU_Quat_ToEuler(&imu.quat, &imu.angle);
+            }
+        }
+        WDG_Heartbeat(WDG_IMU);
+        osDelay(1U);
     }
 }
 
-/* ---------------- Monitor 任务 ----------------
- * 替代原 TIM14 的喂狗分支。初始化阶段由 main 显式喂狗过渡到调度器启动。
- * FreeRTOS 下 main 的 while(1) 不再执行，因此把原定放在 main 中的
- * DM 电机失效检测/蜂鸣器报警放到这个系统监控任务里。
- */
 void Monitor_Task(void *argument)
 {
     (void)argument;
+    uint32_t last_alarm = 0;
+    uint8_t startup_started = 0, alarm_started = 0;
+    const uint32_t cycle = 2U * DM_ALARM_BEEP_MS * DM_ALARM_BEEP_TIMES + DM_ALARM_PAUSE_MS;
 
     for (;;) {
-        if (g_dm_motor_fault) {
-            /* 蜂鸣器连续响 4 次（Buzzer_Alarm 任务内用 osDelay），再停顿后检查下一次 */
-            bsp_wdg_feed();
-            Buzzer_Alarm(DM_ALARM_BEEP_MS, DM_ALARM_BEEP_TIMES);
-            osDelay(DM_ALARM_PAUSE_MS);
-            bsp_wdg_feed();
-            continue;
+        uint32_t now = HAL_GetTick();
+        Buzzer_Process();
+        WDG_Monitor_Check();
+        if (motors_initialized && !startup_started) {
+            Buzzer_Alarm(100U, 2U);
+            startup_started = 1;
+        } else if (startup_started && !Buzzer_Busy()) {
+            startup_complete = 1;
+            if (!g_dm_motor_fault) {
+                alarm_started = 0;
+            } else if (!alarm_started || BSP_Elapsed(now, last_alarm, cycle)) {
+                Buzzer_Alarm(DM_ALARM_BEEP_MS, DM_ALARM_BEEP_TIMES);
+                last_alarm = now;
+                alarm_started = 1;
+            }
         }
-
-        bsp_wdg_feed();
-        osDelay(100U);
+        osDelay(pdMS_TO_TICKS(20U));
     }
 }
-
 /* ---------------- Console/Telemetry 任务 ----------------
  * UART7 调参帧解析在 Serial_RxPoll() 中完成，调参请求入 motor_cmd_q；
  * 遥测只读取电机状态，不直接写电机状态，也不发送 CAN。
@@ -250,13 +278,26 @@ void Console_Task(void *argument)
 {
     (void)argument;
 
+    Serial_Init();
+    WDG_ReportReset();
+    uint32_t reported = 0;
     uint32_t print_cnt = 0U;
     uint32_t dm_print_cnt = 0U;
     uint32_t dbg_cnt = 0U;
 
     for (;;) {
-        /* UART7 调参帧解析 + 重新武装 DMA */
+        /* UART7 调参帧解析和收发恢复 */
         Serial_RxPoll();
+        uint32_t warnings = wdg_console_timeouts;
+        if (warnings != reported) {
+            Serial_Printf("[WDG] Console timeout 1000 ms, count=%lu\r\n", (unsigned long)warnings);
+            reported = warnings;
+        }
+        if (!startup_complete) {
+            WDG_Heartbeat(WDG_CONSOLE);
+            osDelay(10U);
+            continue;
+        }
 
         /* 遥测：DJI 每 30ms 一行，达妙每 300ms 一行 */
         if (++print_cnt % 3U == 0U) {
@@ -266,7 +307,7 @@ void Console_Task(void *argument)
             Console_PrintDmDemo();
         }
 
-        /* 每秒打一次 CAN 接收诊断 */
+        /* 每秒打印 UART7 接收诊断 */
         if (++dbg_cnt % 100U == 0U) {
             Serial_Printf("DBG evt=%lu ndtr=%lu cr1=%02lX isr=%08lX\r\n",
                           (unsigned long)dbg_rx_evt,
@@ -275,6 +316,7 @@ void Console_Task(void *argument)
                           (unsigned long)UART7->ISR);
         }
 
+        WDG_Heartbeat(WDG_CONSOLE);
         osDelay(10U);
     }
 }

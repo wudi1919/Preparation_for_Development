@@ -28,7 +28,7 @@ void PID_PFINT(PID_Data * p);
 void PID_PFINT_ALL(void);
 void Serial_Print_Euler(const EulerAngle_t *angle);
 
-/* 由 Console 任务周期调用：解析 UART7 收到的 PID 调参帧并重新武装 DMA。 */
+/* 由 Console 任务周期调用：解析 UART7 调参帧并处理异步收发恢复。 */
 void Serial_RxPoll(void);
 
 #endif //PWM_CHASSIS_CONTROL_SERIAL_PRINT_H

@@ -240,6 +240,12 @@ SECTIONS
   PROVIDE( __bss_start = __tbss_start );
   PROVIDE( __bss_size = __bss_end - __bss_start );
 
+  /* One watchdog record, retained across a warm reset and outside .bss. */
+  .wdg_record (NOLOAD) : ALIGN(4)
+  {
+    KEEP(*(.wdg_record))
+  } >DTCMRAM
+
   /* User_heap_stack section, used to check that there is enough RAM left */
   ._user_heap_stack (NOLOAD) :
   {

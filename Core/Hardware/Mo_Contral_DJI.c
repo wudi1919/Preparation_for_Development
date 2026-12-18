@@ -50,9 +50,20 @@ void Mo_Time_Callback_DJI(void) {
 }
 
 
-/* 按 CAN 通道和电机 ID 设置 C610/C620 类型；同一路 CAN 的每个 ID 可独立选择。 */
+/* GM6020 枚举值为 0，不能用 C610/C620 表的空槽表示已配置。 */
+static uint8_t gm_configured[3][7];
+
+uint8_t Mo_DJI_IsConfigured(uint8_t type, uint8_t id, uint8_t ch) {
+    if (ch < 1 || ch > 3 || id < 1 || id > 8) return 0;
+    if (type == GM6020) return id <= 7 && gm_configured[ch - 1][id - 1];
+    return (type == C610 || type == C620) && Mo_Get_C610C620_Type(ch, id) == type;
+}
 void Mo_Select_DJI(uint8_t Can_Ch, uint8_t id, uint8_t type) {
     if (Can_Ch < 1 || Can_Ch > 3 || id < 1 || id > 8) return;
+    if (type == GM6020) {
+        if (id <= 7) gm_configured[Can_Ch - 1][id - 1] = 1U;
+        return;
+    }
     if (type != C610 && type != C620) return;
     DJI_C610C620_Type[Can_Ch - 1][id - 1] = type;
 }
@@ -117,23 +128,12 @@ void Mo_Callback_DJI(uint8_t Can_Ch,uint8_t GM6020_Ch,uint8_t C620_And_C610_Ch) 
 #define MO_MOVE_STALL_MS     500U      /* 饱和不动持续多久判定堵转 */
 #define MO_MOVE_STALL_DEG    20.0f     /* 判定“没在前进”的角度门限 */
 
-typedef struct {
-    float    target_deg;    /* 绝对多圈目标 */
-    float    v_limit;       /* 本段限速 RPM */
-    float    last_remain;   /* 上一周期剩余角度 */
-    uint16_t stall_ms;      /* 饱和不动累计时间 */
-    uint8_t  state;         /* Mo_MoveState_t */
-} Mo_Move_t;
-
-static Mo_Move_t mo_move[3][8];
-
 /* 每个控制周期调用一次：规划速度上限 → 写进位置环 Output 限幅 */
-static void Mo_Move_Tick(Mo_PID_Data *stat, uint8_t id, uint8_t can_Ch)
+static void Mo_Move_Tick(Mo_PID_Data *stat, float mt)
 {
-    Mo_Move_t *m = &mo_move[can_Ch - 1][id - 1];
+    Mo_Move_t *m = &stat->Move;
     if (m->state != MO_MOVE_RUN) return;
 
-    float mt     = DJI_Angle_MultiTurn_Deg(can_Ch, id);
     float remain = m->target_deg - mt;
 
     /* 到位：锁在“当前实际角度”，不往指令终点再顶，避免堵转 */
@@ -177,12 +177,13 @@ static void Mo_Move_Tick(Mo_PID_Data *stat, uint8_t id, uint8_t can_Ch)
 
 static void Mo_PID_Speed_Calc_DJI(Mo_PID_Data *stat, uint8_t type, uint8_t id, uint8_t can_Ch) {
     /* 0. 精确增量运动状态机：规划速度、到位锁定、堵转保护 */
-    Mo_Move_Tick(stat, id, can_Ch);
+    float angle = DJI_Angle_ByType_Deg(type, can_Ch, id);
+    Mo_Move_Tick(stat, angle);
 
     /* 1. 测速：C610/GM6020 用多圈角度差分 → RPM，叠一阶 LPF。
      *    角度差分精度 ±0.37 RPM，远优于电调直报速度。C620 直报速度已在 CAN 回调低通。 */
     if (type == C610 || type == GM6020) {
-        float turn_now = DJI_Angle_MultiTurn_Deg(can_Ch, id);
+        float turn_now = angle;
         float diff_deg = turn_now - stat->LastTurnDeg;
         stat->LastTurnDeg = turn_now;
         /* 度 → RPM：deg / 360 * 60 / dt */
@@ -192,7 +193,7 @@ static void Mo_PID_Speed_Calc_DJI(Mo_PID_Data *stat, uint8_t type, uint8_t id, u
 
     /* 2. 位置环（串级外环，增量式 PID）：输出目标转速，覆盖速度环 Target */
     if (stat->CtrlMode == DJI_CTRL_POSITION || stat->CtrlMode == DJI_CTRL_INCREMENT) {
-        float actual_deg = DJI_Angle_MultiTurn_Deg(can_Ch, id);
+        float actual_deg = angle;
         float target_deg;
         if (stat->CtrlMode == DJI_CTRL_POSITION) {
             /* 绝对位置：把 0~360° 目标映射到离当前累计角度最近的等价角（最短路径） */
@@ -214,7 +215,7 @@ static void Mo_PID_Speed_Calc_DJI(Mo_PID_Data *stat, uint8_t type, uint8_t id, u
     /* 4. 重力前馈（仅位置/增量模式）：加在力矩上，补偿重力负载稳态误差 */
     float out = stat->Speed.Out;
     if (stat->CtrlMode == DJI_CTRL_POSITION || stat->CtrlMode == DJI_CTRL_INCREMENT) {
-        float actual_deg = DJI_Angle_MultiTurn_Deg(can_Ch, id);
+        float actual_deg = angle;
         float a = fmodf(actual_deg, 360.0f);
         if (a < 0.0f) a += 360.0f;
         out += stat->GravityK * sinf((a + stat->GravityPhase) * (3.14159265f / 180.0f));
@@ -237,7 +238,9 @@ void Mo_PID_Callbakc_DJI(uint8_t Can_Ch,uint8_t GM6020_Ch,uint8_t C620_And_C610_
 
     for (uint8_t i = 0; i < 4; i++) {
         uint8_t gid = gm_base + i;
-        Mo_PID_Speed_Calc_DJI(&GM6020_stat[ch][gid - 1], GM6020, gid, Can_Ch);
+        if (Mo_DJI_IsConfigured(GM6020, gid, Can_Ch)) {
+            Mo_PID_Speed_Calc_DJI(&GM6020_stat[ch][gid - 1], GM6020, gid, Can_Ch);
+        }
 
         uint8_t cid = c_base + i;
         uint8_t ctype = DJI_C610C620_Type[ch][cid - 1U];
@@ -309,7 +312,7 @@ void Mo_PID_Increment_Control_DJI(uint8_t type, uint8_t id, float delta_deg, uin
     if (stat->CtrlMode != DJI_CTRL_INCREMENT) {
         PID_Reset(&stat->Speed);   /* 切模式清积分，防止旧积分污染起始输出 */
     }
-    stat->IncStartDeg = DJI_Angle_MultiTurn_Deg(can_Ch, id);
+    stat->IncStartDeg = DJI_Angle_ByType_Deg(type, can_Ch, id);
     stat->PosTargetDeg = delta_deg;
     stat->CtrlMode = DJI_CTRL_INCREMENT;
 }
@@ -320,18 +323,18 @@ void Mo_Move_Absolute(uint8_t type, uint8_t id, float target_deg, float v_limit_
     Mo_PID_Data *stat = Mo_Get_Stat(type, id, can_Ch);
     if (stat == NULL) return;
 
-    Mo_Move_t *m = &mo_move[can_Ch - 1][id - 1];
+    Mo_Move_t *m = &stat->Move;
 
     /* 通道未使能（DJI_Can_Enabel 没开）：不进入运动状态，
      * 否则永远等不到周期回调，状态会一直卡在“运动中” */
-    if (!DJI_Can_IsEnabled(can_Ch)) {
+    if (!Mo_DJI_IsConfigured(type, id, can_Ch) || !DJI_Can_IsEnabled(can_Ch)) {
         m->state = MO_MOVE_IDLE;
         return;
     }
 
     m->target_deg  = target_deg;
     m->v_limit     = (v_limit_RPM <= 0.0f) ? stat->Pos.OutMax : v_limit_RPM;
-    m->last_remain = target_deg - DJI_Angle_MultiTurn_Deg(can_Ch, id);
+    m->last_remain = target_deg - DJI_Angle_ByType_Deg(type, can_Ch, id);
     m->stall_ms    = 0;
     m->state       = MO_MOVE_RUN;
 
@@ -342,20 +345,24 @@ void Mo_Move_Absolute(uint8_t type, uint8_t id, float target_deg, float v_limit_
 }
 
 void Mo_Move_Relative(uint8_t type, uint8_t id, float delta_deg, float v_limit_RPM, uint8_t can_Ch) {
-    float cur = DJI_Angle_MultiTurn_Deg(can_Ch, id);
+    float cur = DJI_Angle_ByType_Deg(type, can_Ch, id);
     Mo_Move_Absolute(type, id, cur + delta_deg, v_limit_RPM, can_Ch);
 }
 
 uint8_t Mo_Move_Status(uint8_t type, uint8_t id, float *remain_deg, uint8_t can_Ch) {
-    if (can_Ch == 0 || can_Ch > 3 || id == 0 || id > 8) return MO_MOVE_IDLE;
-    Mo_Move_t *m = &mo_move[can_Ch - 1][id - 1];
+    Mo_PID_Data *stat = Mo_Get_Stat(type, id, can_Ch);
+    if (stat == NULL || !Mo_DJI_IsConfigured(type, id, can_Ch)) {
+        if (remain_deg != NULL) *remain_deg = 0.0f;
+        return MO_MOVE_IDLE;
+    }
+    Mo_Move_t *m = &stat->Move;
     if (!DJI_Can_IsEnabled(can_Ch)) {          /* 通道被关掉：状态复位，避免下次开启时残留旧运动 */
         m->state = MO_MOVE_IDLE;
         if (remain_deg != NULL) *remain_deg = 0.0f;
         return MO_MOVE_IDLE;
     }
     if (remain_deg != NULL) {
-        *remain_deg = m->target_deg - DJI_Angle_MultiTurn_Deg(can_Ch, id);
+        *remain_deg = m->target_deg - DJI_Angle_ByType_Deg(type, can_Ch, id);
     }
     return m->state;
 }

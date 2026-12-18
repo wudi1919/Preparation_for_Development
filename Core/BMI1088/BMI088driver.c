@@ -1,128 +1,12 @@
 #include "BMI088driver.h"
 #include "BMI088reg.h"
 #include "BMI088Middleware.h"
-
+#include "bsp_delay.h"
 
 float BMI088_ACCEL_SEN = BMI088_ACCEL_3G_SEN;
 float BMI088_GYRO_SEN = BMI088_GYRO_2000_SEN;
 
-
-
-#if defined(BMI088_USE_SPI)
-/**
-************************************************************************
-* @brief:      	BMI088_accel_write_single_reg(reg, data)
-* @param:       reg - ¼Ä´æÆ÷µØÖ·
-*               data - Ğ´ÈëµÄÊı¾İ
-* @retval:     	void
-* @details:    	Í¨¹ıBMI088¼ÓËÙ¶È¼ÆµÄSPI×ÜÏßĞ´Èëµ¥¸ö¼Ä´æÆ÷µÄºê¶¨Òå
-************************************************************************
-**/
-#define BMI088_accel_write_single_reg(reg, data) \
-    {                                            \
-        BMI088_ACCEL_NS_L();                     \
-        BMI088_write_single_reg((reg), (data));  \
-        BMI088_ACCEL_NS_H();                     \
-    }
-/**
-************************************************************************
-* @brief:      	BMI088_accel_read_single_reg(reg, data)
-* @param:       reg - ¼Ä´æÆ÷µØÖ·
-*               data - ¶ÁÈ¡µÄ¼Ä´æÆ÷Êı¾İ
-* @retval:     	void
-* @details:    	Í¨¹ıBMI088¼ÓËÙ¶È¼ÆµÄSPI×ÜÏß¶ÁÈ¡µ¥¸ö¼Ä´æÆ÷µÄºê¶¨Òå
-************************************************************************
-**/
-#define BMI088_accel_read_single_reg(reg, data) \
-    {                                           \
-        BMI088_ACCEL_NS_L();                    \
-        BMI088_read_write_byte((reg) | 0x80);   \
-        BMI088_read_write_byte(0x55);           \
-        (data) = BMI088_read_write_byte(0x55);  \
-        BMI088_ACCEL_NS_H();                    \
-    }
-/**
-************************************************************************
-* @brief:      	BMI088_accel_read_muli_reg(reg, data, len)
-* @param:       reg - ÆğÊ¼¼Ä´æÆ÷µØÖ·
-*               data - ´æ´¢¶ÁÈ¡Êı¾İµÄ»º³åÇø
-*               len - Òª¶ÁÈ¡µÄ×Ö½ÚÊı
-* @retval:     	void
-* @details:    	Í¨¹ıBMI088¼ÓËÙ¶È¼ÆµÄSPI×ÜÏßÁ¬Ğø¶ÁÈ¡¶à¸ö¼Ä´æÆ÷µÄºê¶¨Òå
-************************************************************************
-**/
-#define BMI088_accel_read_muli_reg(reg, data, len) \
-    {                                              \
-        BMI088_ACCEL_NS_L();                       \
-        BMI088_read_write_byte((reg) | 0x80);      \
-        BMI088_read_muli_reg(reg, data, len);      \
-        BMI088_ACCEL_NS_H();                       \
-    }
-/**
-************************************************************************
-* @brief:      	BMI088_gyro_write_single_reg(reg, data)
-* @param:       reg - ¼Ä´æÆ÷µØÖ·
-*               data - Ğ´ÈëµÄÊı¾İ
-* @retval:     	void
-* @details:    	Í¨¹ıBMI088ÍÓÂİÒÇµÄSPI×ÜÏßĞ´Èëµ¥¸ö¼Ä´æÆ÷µÄºê¶¨Òå
-************************************************************************
-**/
-#define BMI088_gyro_write_single_reg(reg, data) \
-    {                                           \
-        BMI088_GYRO_NS_L();                     \
-        BMI088_write_single_reg((reg), (data)); \
-        BMI088_GYRO_NS_H();                     \
-    }
-/**
-************************************************************************
-* @brief:      	BMI088_gyro_read_single_reg(reg, data)
-* @param:       reg - ¼Ä´æÆ÷µØÖ·
-*               data - ¶ÁÈ¡µÄ¼Ä´æÆ÷Êı¾İ
-* @retval:     	void
-* @details:    	Í¨¹ıBMI088ÍÓÂİÒÇµÄSPI×ÜÏß¶ÁÈ¡µ¥¸ö¼Ä´æÆ÷µÄºê¶¨Òå
-************************************************************************
-**/
-#define BMI088_gyro_read_single_reg(reg, data)  \
-    {                                           \
-        BMI088_GYRO_NS_L();                     \
-        BMI088_read_single_reg((reg), &(data)); \
-        BMI088_GYRO_NS_H();                     \
-    }
-/**
-************************************************************************
-* @brief:      	BMI088_gyro_read_muli_reg(reg, data, len)
-* @param:       reg - ÆğÊ¼¼Ä´æÆ÷µØÖ·
-*               data - ´æ´¢¶ÁÈ¡Êı¾İµÄ»º³åÇø
-*               len - Òª¶ÁÈ¡µÄ×Ö½ÚÊı
-* @retval:     	void
-* @details:    	Í¨¹ıBMI088ÍÓÂİÒÇµÄSPI×ÜÏßÁ¬Ğø¶ÁÈ¡¶à¸ö¼Ä´æÆ÷µÄºê¶¨Òå
-************************************************************************
-**/
-#define BMI088_gyro_read_muli_reg(reg, data, len)   \
-    {                                               \
-        BMI088_GYRO_NS_L();                         \
-        BMI088_read_muli_reg((reg), (data), (len)); \
-        BMI088_GYRO_NS_H();                         \
-    }
-
-static void BMI088_write_single_reg(uint8_t reg, uint8_t data);
-static void BMI088_read_single_reg(uint8_t reg, uint8_t *return_data);
-//static void BMI088_write_muli_reg(uint8_t reg, uint8_t* buf, uint8_t len );
-static void BMI088_read_muli_reg(uint8_t reg, uint8_t *buf, uint8_t len);
-
-#elif defined(BMI088_USE_IIC)
-
-
-#endif
-/**
-************************************************************************
-* @brief:      	write_BMI088_accel_reg_data_error_init(void)
-* @param:       void
-* @retval:     	void
-* @details:    	BMI088¼ÓËÙ¶È´«¸ĞÆ÷¼Ä´æÆ÷Êı¾İĞ´Èë´íÎó´¦Àí³õÊ¼»¯
-************************************************************************
-**/
-static uint8_t write_BMI088_accel_reg_data_error[BMI088_WRITE_ACCEL_REG_NUM][3] =
+static const uint8_t write_BMI088_accel_reg_data_error[BMI088_WRITE_ACCEL_REG_NUM][3] =
     {
         {BMI088_ACC_PWR_CTRL, BMI088_ACC_ENABLE_ACC_ON, BMI088_ACC_PWR_CTRL_ERROR},
         {BMI088_ACC_PWR_CONF, BMI088_ACC_PWR_ACTIVE_MODE, BMI088_ACC_PWR_CONF_ERROR},
@@ -132,15 +16,7 @@ static uint8_t write_BMI088_accel_reg_data_error[BMI088_WRITE_ACCEL_REG_NUM][3] 
         {BMI088_INT_MAP_DATA, BMI088_ACC_INT1_DRDY_INTERRUPT, BMI088_INT_MAP_DATA_ERROR}
 
 };
-/**
-************************************************************************
-* @brief:      	write_BMI088_gyro_reg_data_error_init(void)
-* @param:       void
-* @retval:     	void
-* @details:    	BMI088ÍÓÂİÒÇ´«¸ĞÆ÷¼Ä´æÆ÷Êı¾İĞ´Èë´íÎó´¦Àí³õÊ¼»¯
-************************************************************************
-**/
-static uint8_t write_BMI088_gyro_reg_data_error[BMI088_WRITE_GYRO_REG_NUM][3] =
+static const uint8_t write_BMI088_gyro_reg_data_error[BMI088_WRITE_GYRO_REG_NUM][3] =
     {
         {BMI088_GYRO_RANGE, BMI088_GYRO_2000, BMI088_GYRO_RANGE_ERROR},
         {BMI088_GYRO_BANDWIDTH, BMI088_GYRO_1000_116_HZ | BMI088_GYRO_BANDWIDTH_MUST_Set, BMI088_GYRO_BANDWIDTH_ERROR},
@@ -150,240 +26,132 @@ static uint8_t write_BMI088_gyro_reg_data_error[BMI088_WRITE_GYRO_REG_NUM][3] =
         {BMI088_GYRO_INT3_INT4_IO_MAP, BMI088_GYRO_DRDY_IO_INT3, BMI088_GYRO_INT3_INT4_IO_MAP_ERROR}
 
 };
-/**
-************************************************************************
-* @brief:      	BMI088_init(void)
-* @param:       void
-* @retval:     	uint8_t - ´íÎó´úÂë
-* @details:    	BMI088´«¸ĞÆ÷³õÊ¼»¯º¯Êı£¬°üÀ¨GPIOºÍSPI³õÊ¼»¯£¬ÒÔ¼°¼ÓËÙ¶ÈºÍÍÓÂİÒÇµÄ³õÊ¼»¯
-************************************************************************
-**/
-uint8_t BMI088_init(void)
+
+/* IMU ä»»åŠ¡æ¯æ¯«ç§’æ¨è¿›ä¸€æ¬¡ã€‚åˆå§‹åŒ–é˜¶æ®µæŒ‰è¡¨å†™å…¥å¹¶è¯»å›ï¼Œé‡‡æ ·ç”±ä¸­æ–­ä¸²è”ã€‚ */
+typedef enum { PROBE, CHIP_RESET, CHECK_ID, CONFIG_WRITE, CONFIG_READ, SAMPLE } Phase;
+static Phase phase;
+static uint8_t gyro_chip, step, index_reg, result, pending;
+static uint8_t acc_buf[6], gyro_buf[8], temp_buf[2];
+static uint32_t issued, wait_ms;
+volatile uint32_t bmi088_errors;
+volatile uint32_t bmi088_samples;
+
+static void Restart(uint32_t now, uint32_t pause)
 {
-    uint8_t error = BMI088_NO_ERROR;
-    // GPIO and SPI  Init .
-    BMI088_GPIO_init();
-    BMI088_com_init();
-
-    error |= bmi088_accel_init();
-    error |= bmi088_gyro_init();
-
-    return error;
+    phase = PROBE;
+    gyro_chip = step = index_reg = pending = 0;
+    issued = now;
+    wait_ms = pause;
 }
-/**
-************************************************************************
-* @brief:      	bmi088_accel_init(void)
-* @param:       void
-* @retval:     	uint8_t - ´íÎó´úÂë
-* @details:    	BMI088¼ÓËÙ¶È´«¸ĞÆ÷³õÊ¼»¯º¯Êı£¬°üÀ¨Í¨ĞÅ¼ì²é¡¢Èí¼ş¸´Î»¡¢ÅäÖÃ¼Ä´æÆ÷Ğ´Èë¼°¼ì²é
-************************************************************************
-**/
-uint8_t bmi088_accel_init(void)
+
+void BMI088_Start(uint32_t now)
 {
-    uint8_t res = 0;
-    uint8_t write_reg_num = 0;
+    BMI088_BusInit();
+    Restart(now, 2U);
+}
 
-    //check commiunication
-    BMI088_accel_read_single_reg(BMI088_ACC_CHIP_ID, res);
-    BMI088_delay_us(BMI088_COM_WAIT_SENSOR_TIME);
-    BMI088_accel_read_single_reg(BMI088_ACC_CHIP_ID, res);
-    BMI088_delay_us(BMI088_COM_WAIT_SENSOR_TIME);
+static int16_t Read16(const uint8_t *p)
+{
+    return (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
 
-    //accel software reset
-    BMI088_accel_write_single_reg(BMI088_ACC_SOFTRESET, BMI088_ACC_SOFTRESET_VALUE);
-    BMI088_delay_ms(BMI088_LONG_DELAY_TIME);
-
-    //check commiunication is normal after reset
-    BMI088_accel_read_single_reg(BMI088_ACC_CHIP_ID, res);
-    BMI088_delay_us(BMI088_COM_WAIT_SENSOR_TIME);
-    BMI088_accel_read_single_reg(BMI088_ACC_CHIP_ID, res);
-    BMI088_delay_us(BMI088_COM_WAIT_SENSOR_TIME);
-
-    // check the "who am I"
-    if (res != BMI088_ACC_CHIP_ID_VALUE)
-    {
-        return BMI088_NO_SENSOR;
+static void Decode(bmi088_real_data_t *out)
+{
+    for (unsigned i = 0; i < 3; ++i) {
+        out->accel[i] = Read16(acc_buf + 2*i) * BMI088_ACCEL_SEN;
+        out->gyro[i] = Read16(gyro_buf + 2 + 2*i) * BMI088_GYRO_SEN;
     }
+    int raw = (temp_buf[0] << 3) | (temp_buf[1] >> 5);
+    if (raw > 1023) raw -= 2048;
+    out->temp = raw * BMI088_TEMP_FACTOR + BMI088_TEMP_OFFSET;
+    ++bmi088_samples;
+}
 
-    //set accel sonsor config and check
-    for (write_reg_num = 0; write_reg_num < BMI088_WRITE_ACCEL_REG_NUM; write_reg_num++)
-    {
+static uint8_t Complete(bmi088_real_data_t *out)
+{
+    switch (phase) {
+    case PROBE:
+        if (++step == 2) { phase = CHIP_RESET; step = 0; }
+        break;
+    case CHIP_RESET:
+        phase = CHECK_ID;
+        break;
+    case CHECK_ID:
+        if (++step < 2) break;
+        if (result != (gyro_chip ? BMI088_GYRO_CHIP_ID_VALUE : BMI088_ACC_CHIP_ID_VALUE))
+            return 0;
+        phase = CONFIG_WRITE;
+        break;
+    case CONFIG_WRITE:
+        phase = CONFIG_READ;
+        break;
+    case CONFIG_READ:
+        if (result != (gyro_chip ? write_BMI088_gyro_reg_data_error[index_reg][1]
+                                 : write_BMI088_accel_reg_data_error[index_reg][1])) return 0;
+        if (++index_reg < (gyro_chip ? BMI088_WRITE_GYRO_REG_NUM : BMI088_WRITE_ACCEL_REG_NUM)) {
+            phase = CONFIG_WRITE;
+        } else if (!gyro_chip) {
+            gyro_chip = 1;
+            index_reg = step = 0;
+            phase = PROBE;
+        } else phase = SAMPLE;
+        break;
+    case SAMPLE:
+        if (gyro_buf[0] != BMI088_GYRO_CHIP_ID_VALUE) return 0;
+        Decode(out);
+        break;
+    }
+    return 1;
+}
 
-        BMI088_accel_write_single_reg(write_BMI088_accel_reg_data_error[write_reg_num][0], write_BMI088_accel_reg_data_error[write_reg_num][1]);
-        BMI088_delay_us(BMI088_COM_WAIT_SENSOR_TIME);
+static void Issue(uint32_t now, uint32_t period_ms)
+{
+    issued = now;
+    pending = 1;
+    wait_ms = 2U; /* è·¨è¿‡è‡³å°‘ä¸€ä¸ªå®Œæ•´æ¯«ç§’ï¼Œæ»¡è¶³å¯„å­˜å™¨é—´éš”ã€‚ */
+    switch (phase) {
+    case PROBE:
+    case CHECK_ID:
+        BMI088_Transfer(gyro_chip, gyro_chip ? BMI088_GYRO_CHIP_ID : BMI088_ACC_CHIP_ID,
+                        NULL, &result, 1);
+        break;
+    case CHIP_RESET: {
+        uint8_t reset = gyro_chip ? BMI088_GYRO_SOFTRESET_VALUE : BMI088_ACC_SOFTRESET_VALUE;
+        BMI088_Transfer(gyro_chip, gyro_chip ? BMI088_GYRO_SOFTRESET : BMI088_ACC_SOFTRESET,
+                        &reset, NULL, 1);
+        wait_ms = BMI088_LONG_DELAY_TIME + 1U;
+        break;
+    }
+    case CONFIG_WRITE:
+    case CONFIG_READ: {
+        const uint8_t *reg = gyro_chip ? write_BMI088_gyro_reg_data_error[index_reg]
+                                       : write_BMI088_accel_reg_data_error[index_reg];
+        if (phase == CONFIG_WRITE) BMI088_Transfer(gyro_chip, reg[0], &reg[1], NULL, 1);
+        else BMI088_Transfer(gyro_chip, reg[0], NULL, &result, 1);
+        break;
+    }
+    case SAMPLE:
+        BMI088_StartSample(acc_buf, gyro_buf, temp_buf);
+        wait_ms = period_ms;
+        break;
+    }
+}
 
-        BMI088_accel_read_single_reg(write_BMI088_accel_reg_data_error[write_reg_num][0], res);
-        BMI088_delay_us(BMI088_COM_WAIT_SENSOR_TIME);
-
-        if (res != write_BMI088_accel_reg_data_error[write_reg_num][1])
-        {
-            return write_BMI088_accel_reg_data_error[write_reg_num][2];
+uint8_t BMI088_Poll(uint32_t now, uint32_t period_ms, bmi088_real_data_t *out)
+{
+    uint8_t fresh = 0;
+    if (pending) {
+        BMI088_IO io = BMI088_BusState();
+        if (io == SPI_PENDING && !BSP_Elapsed(now, issued, 5U)) return 0;
+        pending = 0;
+        fresh = phase == SAMPLE;
+        if (io != SPI_DONE || !Complete(out)) {
+            ++bmi088_errors;
+            if (io != SPI_DONE) BMI088_BusRecover();
+            Restart(now, 250U);
+            return 0;
         }
     }
-    return BMI088_NO_ERROR;
+    if (BSP_Elapsed(now, issued, wait_ms)) Issue(now, period_ms);
+    return fresh;
 }
-/**
-************************************************************************
-* @brief:      	bmi088_gyro_init(void)
-* @param:       void
-* @retval:     	uint8_t - ´íÎó´úÂë
-* @details:    	BMI088ÍÓÂİÒÇ´«¸ĞÆ÷³õÊ¼»¯º¯Êı£¬°üÀ¨Í¨ĞÅ¼ì²é¡¢Èí¼ş¸´Î»¡¢ÅäÖÃ¼Ä´æÆ÷Ğ´Èë¼°¼ì²é
-************************************************************************
-**/
-uint8_t bmi088_gyro_init(void)
-{
-    uint8_t write_reg_num = 0;
-    uint8_t res = 0;
-
-    //check commiunication
-    BMI088_gyro_read_single_reg(BMI088_GYRO_CHIP_ID, res);
-    BMI088_delay_us(BMI088_COM_WAIT_SENSOR_TIME);
-    BMI088_gyro_read_single_reg(BMI088_GYRO_CHIP_ID, res);
-    BMI088_delay_us(BMI088_COM_WAIT_SENSOR_TIME);
-
-    //reset the gyro sensor
-    BMI088_gyro_write_single_reg(BMI088_GYRO_SOFTRESET, BMI088_GYRO_SOFTRESET_VALUE);
-    BMI088_delay_ms(BMI088_LONG_DELAY_TIME);
-    //check commiunication is normal after reset
-    BMI088_gyro_read_single_reg(BMI088_GYRO_CHIP_ID, res);
-    BMI088_delay_us(BMI088_COM_WAIT_SENSOR_TIME);
-    BMI088_gyro_read_single_reg(BMI088_GYRO_CHIP_ID, res);
-    BMI088_delay_us(BMI088_COM_WAIT_SENSOR_TIME);
-
-    // check the "who am I"
-    if (res != BMI088_GYRO_CHIP_ID_VALUE)
-    {
-        return BMI088_NO_SENSOR;
-    }
-
-    //set gyro sonsor config and check
-    for (write_reg_num = 0; write_reg_num < BMI088_WRITE_GYRO_REG_NUM; write_reg_num++)
-    {
-
-        BMI088_gyro_write_single_reg(write_BMI088_gyro_reg_data_error[write_reg_num][0], write_BMI088_gyro_reg_data_error[write_reg_num][1]);
-        BMI088_delay_us(BMI088_COM_WAIT_SENSOR_TIME);
-
-        BMI088_gyro_read_single_reg(write_BMI088_gyro_reg_data_error[write_reg_num][0], res);
-        BMI088_delay_us(BMI088_COM_WAIT_SENSOR_TIME);
-
-        if (res != write_BMI088_gyro_reg_data_error[write_reg_num][1])
-        {
-            return write_BMI088_gyro_reg_data_error[write_reg_num][2];
-        }
-    }
-
-    return BMI088_NO_ERROR;
-}
-/**
-************************************************************************
-* @brief:      	BMI088_read(float gyro[3], float accel[3], float *temperate)
-* @param:       gyro - ÍÓÂİÒÇÊı¾İÊı×é (x, y, z)
-* @param:       accel - ¼ÓËÙ¶È¼ÆÊı¾İÊı×é (x, y, z)
-* @param:       temperate - ÎÂ¶ÈÊı¾İÖ¸Õë
-* @retval:     	void
-* @details:    	¶ÁÈ¡BMI088´«¸ĞÆ÷Êı¾İ£¬°üÀ¨¼ÓËÙ¶È¡¢ÍÓÂİÒÇºÍÎÂ¶È
-************************************************************************
-**/
-void BMI088_read(float gyro[3], float accel[3], float *temperate)
-{
-    uint8_t buf[8] = {0, 0, 0, 0, 0, 0};
-    int16_t bmi088_raw_temp;
-
-    BMI088_accel_read_muli_reg(BMI088_ACCEL_XOUT_L, buf, 6);
-
-    bmi088_raw_temp = (int16_t)((buf[1]) << 8) | buf[0];
-    accel[0] = bmi088_raw_temp * BMI088_ACCEL_SEN;
-    bmi088_raw_temp = (int16_t)((buf[3]) << 8) | buf[2];
-    accel[1] = bmi088_raw_temp * BMI088_ACCEL_SEN;
-    bmi088_raw_temp = (int16_t)((buf[5]) << 8) | buf[4];
-    accel[2] = bmi088_raw_temp * BMI088_ACCEL_SEN;
-
-    BMI088_gyro_read_muli_reg(BMI088_GYRO_CHIP_ID, buf, 8);
-    if(buf[0] == BMI088_GYRO_CHIP_ID_VALUE)
-    {
-        bmi088_raw_temp = (int16_t)((buf[3]) << 8) | buf[2];
-        gyro[0] = bmi088_raw_temp * BMI088_GYRO_SEN;
-        bmi088_raw_temp = (int16_t)((buf[5]) << 8) | buf[4];
-        gyro[1] = bmi088_raw_temp * BMI088_GYRO_SEN;
-        bmi088_raw_temp = (int16_t)((buf[7]) << 8) | buf[6];
-        gyro[2] = bmi088_raw_temp * BMI088_GYRO_SEN;
-    }
-    BMI088_accel_read_muli_reg(BMI088_TEMP_M, buf, 2);
-
-    bmi088_raw_temp = (int16_t)((buf[0] << 3) | (buf[1] >> 5));
-
-    if (bmi088_raw_temp > 1023)
-    {
-        bmi088_raw_temp -= 2048;
-    }
-
-    *temperate = bmi088_raw_temp * BMI088_TEMP_FACTOR + BMI088_TEMP_OFFSET;
-}
-
-#if defined(BMI088_USE_SPI)
-/**
-************************************************************************
-* @brief:      	BMI088_write_single_reg(uint8_t reg, uint8_t data)
-* @param:       reg - ¼Ä´æÆ÷µØÖ·
-* @param:       data - Ğ´ÈëµÄÊı¾İ
-* @retval:     	void
-* @details:    	ÏòBMI088´«¸ĞÆ÷Ğ´Èëµ¥¸ö¼Ä´æÆ÷µÄÊı¾İ
-************************************************************************
-**/
-static void BMI088_write_single_reg(uint8_t reg, uint8_t data)
-{
-    BMI088_read_write_byte(reg);
-    BMI088_read_write_byte(data);
-}
-/**
-************************************************************************
-* @brief:      	BMI088_read_single_reg(uint8_t reg, uint8_t *return_data)
-* @param:       reg - ¼Ä´æÆ÷µØÖ·
-* @param:       return_data - ¶ÁÈ¡µÄ¼Ä´æÆ÷Êı¾İ
-* @retval:     	void
-* @details:    	´ÓBMI088´«¸ĞÆ÷¶ÁÈ¡µ¥¸ö¼Ä´æÆ÷µÄÊı¾İ
-************************************************************************
-**/
-static void BMI088_read_single_reg(uint8_t reg, uint8_t *return_data)
-{
-    BMI088_read_write_byte(reg | 0x80);
-    *return_data = BMI088_read_write_byte(0x55);
-}
-
-//static void BMI088_write_muli_reg(uint8_t reg, uint8_t* buf, uint8_t len )
-//{
-//    BMI088_read_write_byte( reg );
-//    while( len != 0 )
-//    {
-
-//        BMI088_read_write_byte( *buf );
-//        buf ++;
-//        len --;
-//    }
-
-//}
-/**
-************************************************************************
-* @brief:      	BMI088_read_muli_reg(uint8_t reg, uint8_t *buf, uint8_t len)
-* @param:       reg - ÆğÊ¼¼Ä´æÆ÷µØÖ·
-*               buf - ´æ´¢¶ÁÈ¡Êı¾İµÄ»º³åÇø
-*               len - Òª¶ÁÈ¡µÄ×Ö½ÚÊı
-* @retval:     	void
-* @details:    	´ÓBMI088´«¸ĞÆ÷Á¬Ğø¶ÁÈ¡¶à¸ö¼Ä´æÆ÷µÄÊı¾İ
-************************************************************************
-**/
-static void BMI088_read_muli_reg(uint8_t reg, uint8_t *buf, uint8_t len)
-{
-    BMI088_read_write_byte(reg | 0x80);
-
-    while (len != 0)
-    {
-
-        *buf = BMI088_read_write_byte(0x55);
-        buf++;
-        len--;
-    }
-}
-#elif defined(BMI088_USE_IIC)
-
-#endif

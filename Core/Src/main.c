@@ -30,14 +30,9 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "Serial.h"
 #include "bsp_wdg.h"
-#include "BMI088driver.h"
-#include "imu_quaternion.h"
-#include "Power_Contral.h"
 #include "bsp_fdcan.h"
 #include "Buzzer.h"
-#include "HW_Config.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -125,16 +120,11 @@ int main(void)
   bsp_can_switch(&hfdcan1, CAN_CLASS, CAN_BR_1M);   // CAN1：DJI + 达妙
   bsp_can_switch(&hfdcan2, CAN_CLASS, CAN_BR_1M);   // CAN2：达妙
   bsp_can_switch(&hfdcan3, CAN_CLASS, CAN_BR_1M);   // CAN3：达妙
-  BMI088_init();    // 初始化 BMI088 传感器
-  IMU_Init();       // IMU 初始化（零偏+温度标定 + 四元数初始化）
-  bsp_wdg_feed();      // IMU 标定约 500ms，补喂一次
-  Serial_Init();    // 初始化串口接收/发送
-  Power_Contral(ALL);
-  Buzzer_Init();    // 初始化蜂鸣器（默认静音）
-  Mo_Init();           // 电机统一初始化：DJI + 达妙 + 通道使能（HW_Config.c）
+  /* 片选保持无效。SPI 事务、标定和提示音交给调度器。 */
+  HAL_GPIO_WritePin(ACC_CS_GPIO_Port, ACC_CS_Pin, GPIO_PIN_SET);
+  HAL_GPIO_WritePin(GYRO_CS_GPIO_Port, GYRO_CS_Pin, GPIO_PIN_SET);
+  Buzzer_Init();
   bsp_wdg_feed();
-  Buzzer_Alarm(100,2); // 启动提示音，约 400ms 阻塞
-  bsp_wdg_feed();      // 进调度器前补喂，之后由 Monitor 任务接管
   /* USER CODE END 2 */
 
   /* Init scheduler */

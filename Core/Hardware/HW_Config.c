@@ -63,8 +63,9 @@ void Mo_Init_DJI(void) {
         const DJI_Motor_Cfg_t *c = &dji_cfg[i];
         if (c->can_ch == 0 || c->can_ch > 3 || c->id == 0 || c->id > 8) continue;
 
-        /* 按该电机 ID 记录 C610/C620 类型；同路不同 ID 可分别设成不同型号 */
-        if (c->type == C610 || c->type == C620) Mo_Select_DJI(c->can_ch, c->id, c->type);
+        /* 登记实际配置的电机，GM6020 的反馈 ID 仅支持 1~7。 */
+        if (c->type == GM6020 && c->id > 7) continue;
+        Mo_Select_DJI(c->can_ch, c->id, c->type);
 
         Mo_PID_Data *st = DJI_Stat(c->type, c->id, c->can_ch);
         if (st == NULL) continue;
@@ -188,7 +189,7 @@ void Mo_Init_DM(void) {
 }
 
 /* ==================== 统一初始化入口 ==================== */
-/* 【配置函数】电机全部初始化，主函数只调一次。
+/* 【配置函数】电机全部初始化，由 MotorCtrl 在启动阶段调用一次。
  * 加/换电机只改上面两张表，任何电机相关配置都不要往 main.c 堆。 */
 void Mo_Init(void) {
     Mo_Init_DJI();   /* 大疆：按表配置 + 通道使能 */

@@ -1,138 +1,98 @@
 #include "BMI088Middleware.h"
-#include "main.h"
+#include "BMI088reg.h"
+#include "spi.h"
+#include <string.h>
 
-#define BMI088_USING_SPI_UNIT   hspi2
+static volatile BMI088_IO state;
+static uint8_t tx[10], rx[10];
+static uint8_t *dest, *next_gyro, *next_temp;
+static uint8_t skip, size;
 
-extern SPI_HandleTypeDef BMI088_USING_SPI_UNIT;
-
-/**
-************************************************************************
-* @brief:      	BMI088_GPIO_init(void)
-* @param:       void
-* @retval:     	void
-* @details:    	BMI088´«¸ÐÆ÷GPIO³õÊ¼»¯º¯Êý
-************************************************************************
-**/
-void BMI088_GPIO_init(void)
-{
-
-}
-/**
-************************************************************************
-* @brief:      	BMI088_com_init(void)
-* @param:       void
-* @retval:     	void
-* @details:    	BMI088´«¸ÐÆ÷Í¨ÐÅ³õÊ¼»¯º¯Êý
-************************************************************************
-**/
-void BMI088_com_init(void)
-{
-
-
-}
-/**
-************************************************************************
-* @brief:      	BMI088_delay_ms(uint16_t ms)
-* @param:       ms - ÒªÑÓ³ÙµÄºÁÃëÊý
-* @retval:     	void
-* @details:    	ÑÓ³ÙÖ¸¶¨ºÁÃëÊýµÄº¯Êý£¬»ùÓÚÎ¢ÃëÑÓ³ÙÊµÏÖ
-************************************************************************
-**/
-void BMI088_delay_ms(uint16_t ms)
-{
-    while(ms--)
-    {
-        BMI088_delay_us(1000);
-    }
-}
-/**
-************************************************************************
-* @brief:      	BMI088_delay_us(uint16_t us)
-* @param:       us - ÒªÑÓ³ÙµÄÎ¢ÃëÊý
-* @retval:     	void
-* @details:    	Î¢Ãë¼¶ÑÓ³Ùº¯Êý£¬Ê¹ÓÃ DWT ÖÜÆÚ¼ÆÊýÆ÷ÊµÏÖ
-************************************************************************
-**/
-void BMI088_delay_us(uint16_t us)
-{
-    static uint8_t dwt_ready = 0U;
-
-    /* FreeRTOS ½Ó¹Ü SysTick ºó£¬µ÷¶ÈÆ÷Æô¶¯Ç° SysTick ²»¼ÆÊý£»
-     * ÕâÀï¸ÄÓÃ DWT ÖÜÆÚ¼ÆÊýÆ÷£¬²»ÔÙÒÀÀµ SysTick->VAL¡£ */
-    if (!dwt_ready)
-    {
-        CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
-        DWT->CYCCNT = 0U;
-        DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
-        dwt_ready = 1U;
-    }
-
-    uint32_t start = DWT->CYCCNT;
-    uint32_t ticks = (uint32_t)us * (SystemCoreClock / 1000000U);
-    while ((DWT->CYCCNT - start) < ticks)
-    {
-    }
-}
-/**
-************************************************************************
-* @brief:      	BMI088_ACCEL_NS_L(void)
-* @param:       void
-* @retval:     	void
-* @details:    	½«BMI088¼ÓËÙ¶È¼ÆÆ¬Ñ¡ÐÅºÅÖÃµÍ£¬Ê¹Æä´¦ÓÚÑ¡ÖÐ×´Ì¬
-************************************************************************
-**/
-void BMI088_ACCEL_NS_L(void)
-{
-    HAL_GPIO_WritePin(ACC_CS_GPIO_Port, ACC_CS_Pin, GPIO_PIN_RESET);
-}
-/**
-************************************************************************
-* @brief:      	BMI088_ACCEL_NS_H(void)
-* @param:       void
-* @retval:     	void
-* @details:    	½«BMI088¼ÓËÙ¶È¼ÆÆ¬Ñ¡ÐÅºÅÖÃ¸ß£¬Ê¹Æä´¦ÓÚ·ÇÑ¡ÖÐ×´Ì¬
-************************************************************************
-**/
-void BMI088_ACCEL_NS_H(void)
+static void Deselect(void)
 {
     HAL_GPIO_WritePin(ACC_CS_GPIO_Port, ACC_CS_Pin, GPIO_PIN_SET);
-}
-/**
-************************************************************************
-* @brief:      	BMI088_GYRO_NS_L(void)
-* @param:       void
-* @retval:     	void
-* @details:    	½«BMI088ÍÓÂÝÒÇÆ¬Ñ¡ÐÅºÅÖÃµÍ£¬Ê¹Æä´¦ÓÚÑ¡ÖÐ×´Ì¬
-************************************************************************
-**/
-void BMI088_GYRO_NS_L(void)
-{
-    HAL_GPIO_WritePin(GYRO_CS_GPIO_Port, GYRO_CS_Pin, GPIO_PIN_RESET);
-}
-/**
-************************************************************************
-* @brief:      	BMI088_GYRO_NS_H(void)
-* @param:       void
-* @retval:     	void
-* @details:    	½«BMI088ÍÓÂÝÒÇÆ¬Ñ¡ÐÅºÅÖÃ¸ß£¬Ê¹Æä´¦ÓÚ·ÇÑ¡ÖÐ×´Ì¬
-************************************************************************
-**/
-void BMI088_GYRO_NS_H(void)
-{
     HAL_GPIO_WritePin(GYRO_CS_GPIO_Port, GYRO_CS_Pin, GPIO_PIN_SET);
 }
-/**
-************************************************************************
-* @brief:      	BMI088_read_write_byte(uint8_t txdata)
-* @param:       txdata - Òª·¢ËÍµÄÊý¾Ý
-* @retval:     	uint8_t - ½ÓÊÕµ½µÄÊý¾Ý
-* @details:    	Í¨¹ýBMI088Ê¹ÓÃµÄSPI×ÜÏß½øÐÐµ¥×Ö½ÚµÄ¶ÁÐ´²Ù×÷
-************************************************************************
-**/
-uint8_t BMI088_read_write_byte(uint8_t txdata)
+
+void BMI088_BusInit(void)
 {
-    uint8_t rx_data;
-    HAL_SPI_TransmitReceive(&BMI088_USING_SPI_UNIT, &txdata, &rx_data, 1, 1000);
-    return rx_data;
+    Deselect();
+    state = SPI_IDLE;
+    HAL_NVIC_SetPriority(SPI2_IRQn, 5U, 0U);
+    HAL_NVIC_EnableIRQ(SPI2_IRQn);
 }
 
+void BMI088_BusRecover(void)
+{
+    /* è¶…æ—¶åŽæ’¤é”€æ—§äº‹åŠ¡ï¼Œé¿å…è¿Ÿåˆ°çš„ä¸­æ–­å†™å…¥ä¸‹ä¸€å¸§ã€‚SPI2 ä»…ä¾› BMI088 ä½¿ç”¨ã€‚ */
+    HAL_NVIC_DisableIRQ(SPI2_IRQn);
+    Deselect();
+    __HAL_RCC_SPI2_FORCE_RESET();
+    __HAL_RCC_SPI2_RELEASE_RESET();
+    HAL_NVIC_ClearPendingIRQ(SPI2_IRQn);
+    MX_SPI2_Init();
+    BMI088_BusInit();
+}
+
+BMI088_IO BMI088_BusState(void) { return state; }
+void SPI2_IRQHandler(void) { HAL_SPI_IRQHandler(&hspi2); }
+
+static void Begin(uint8_t gyro, uint8_t reg, const uint8_t *value,
+                  uint8_t *result, uint8_t length)
+{
+    /* åŠ é€Ÿåº¦è®¡è¯»æ“ä½œæœ‰ä¸€ä¸ªé¢å¤–çš„ dummy å­—èŠ‚ã€‚ */
+    skip = (gyro || value) ? 1U : 2U;
+    size = length;
+    dest = result;
+    if (length > sizeof(tx) - skip) { state = SPI_FAILED; return; }
+    memset(tx, 0x55, sizeof(tx));
+    tx[0] = value ? reg : (reg | 0x80U);
+    if (value) tx[1] = *value;
+    if (gyro) HAL_GPIO_WritePin(GYRO_CS_GPIO_Port, GYRO_CS_Pin, GPIO_PIN_RESET);
+    else HAL_GPIO_WritePin(ACC_CS_GPIO_Port, ACC_CS_Pin, GPIO_PIN_RESET);
+    state = SPI_PENDING;
+    if (HAL_SPI_TransmitReceive_IT(&hspi2, tx, rx, skip + length) != HAL_OK) {
+        Deselect();
+        state = SPI_FAILED;
+    }
+}
+
+void BMI088_Transfer(uint8_t gyro, uint8_t reg, const uint8_t *value,
+                     uint8_t *result, uint8_t length)
+{
+    next_gyro = next_temp = NULL;
+    Begin(gyro, reg, value, result, length);
+}
+
+void BMI088_StartSample(uint8_t *accel, uint8_t *gyro, uint8_t *temp)
+{
+    next_gyro = gyro;
+    next_temp = temp;
+    Begin(0, BMI088_ACCEL_XOUT_L, NULL, accel, 6);
+}
+
+void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *h)
+{
+    if (h != &hspi2 || state != SPI_PENDING) return;
+    Deselect();
+    if (dest) memcpy(dest, rx + skip, size);
+    if (next_gyro) {
+        uint8_t *buf = next_gyro;
+        next_gyro = NULL;
+        Begin(1, BMI088_GYRO_CHIP_ID, NULL, buf, 8);
+    } else if (next_temp) {
+        uint8_t *buf = next_temp;
+        next_temp = NULL;
+        Begin(0, BMI088_TEMP_M, NULL, buf, 2);
+    } else {
+        __DMB();
+        state = SPI_DONE;
+    }
+}
+
+void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *h)
+{
+    if (h != &hspi2) return;
+    Deselect();
+    state = SPI_FAILED;
+}

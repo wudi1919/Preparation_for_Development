@@ -26,7 +26,10 @@ void Can_Data_Processing_DJI(uint8_t Can_Ch);
  * 解出位置/速度/力矩，并做 ±p_max 回卷累计成多圈角度 */
 void Can_Data_Processing_DM(uint8_t Can_Ch);
 
-/* 读取某电机多圈累计角度（度，可超 360）。由 CAN 回调累积回卷，
+/* 同一 CAN 上不同型号同号时使用带型号的接口。 */
+float DJI_Angle_ByType_Deg(uint8_t type, uint8_t can_ch, uint8_t id);
+
+/* 兼容接口：同号优先 C610/C620，否则查询 GM6020。
  * 供 Mo_Contral_DJI 差分测速 + 位置环使用。 */
 float DJI_Angle_MultiTurn_Deg(uint8_t can_ch, uint8_t id);
 

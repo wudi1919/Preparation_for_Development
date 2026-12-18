@@ -5,6 +5,7 @@
 #include "Serial.h"
 #include "usart.h"
 #include <stdio.h>
+#include <string.h>
 #include <stdarg.h>
 #include "PID_Calculator.h"
 #include "Mo_Contral_DJI.h"
@@ -32,7 +33,71 @@ static StreamBufferHandle_t s_rx_stream = NULL;
 static StaticStreamBuffer_t s_rx_stream_ctrl;
 static uint8_t s_rx_stream_storage[UART7_RX_STREAM_SIZE] __attribute__((aligned(4)));
 
-static volatile uint8_t s_rx_pending = 0U;
+static volatile uint8_t rx_retry;
+volatile uint32_t uart7_rx_dropped, uart7_tx_dropped, uart7_tx_completed;
+
+/* 任务写入，UART7 完成中断释放。正在发送的段也占用队列空间。 */
+#define TX_CAP 1024U
+static uint8_t tx_buf[TX_CAP];
+static volatile uint16_t head, tail, active;
+static volatile uint32_t tx_started;
+
+static void TxKick(void)
+{
+    if (active || tail == head) return;
+    active = (head > tail) ? head - tail : TX_CAP - tail;
+    tx_started = HAL_GetTick();
+    if (HAL_UART_Transmit_IT(&SERIAL_UART, &tx_buf[tail], active) != HAL_OK)
+        active = 0;
+}
+
+static void TxQueue(const uint8_t *data, size_t len)
+{
+    if (!len || !data) return;
+    taskENTER_CRITICAL();
+    size_t free_bytes = (tail + TX_CAP - head - 1U) % TX_CAP;
+    if (len > free_bytes) {
+        ++uart7_tx_dropped;
+    } else {
+        size_t first = TX_CAP - head;
+        if (first > len) first = len;
+        memcpy(tx_buf + head, data, first);
+        if (first < len) memcpy(tx_buf, data + first, len - first);
+        head = (head + len) % TX_CAP;
+        TxKick();
+    }
+    taskEXIT_CRITICAL();
+}
+
+static void TxRelease(void)
+{
+    tail = (tail + active) % TX_CAP;
+    active = 0;
+    TxKick();
+}
+
+void HAL_UART_TxCpltCallback(UART_HandleTypeDef *h)
+{
+    if (h == &SERIAL_UART) {
+        ++uart7_tx_completed;
+        TxRelease();
+    }
+}
+
+void HAL_UART_AbortTransmitCpltCallback(UART_HandleTypeDef *h)
+{
+    if (h == &SERIAL_UART) {
+        ++uart7_tx_dropped;
+        TxRelease();
+    }
+}
+
+static void RxStart(void)
+{
+    __HAL_UART_CLEAR_OREFLAG(&SERIAL_UART);
+    rx_retry = HAL_UARTEx_ReceiveToIdle_DMA(&SERIAL_UART, rx_buffer, RX_BUFFER_SIZE) != HAL_OK;
+    __HAL_DMA_DISABLE_IT(SERIAL_UART.hdmarx, DMA_IT_HT);
+}
 
 /* 调参帧解析状态机：0x55 0xAA + 3×int16（大端） */
 static uint8_t s_pid_state = 0U;
@@ -50,7 +115,7 @@ void Serial_Init(void)
     if (s_rx_stream == NULL) {
         Error_Handler();
     }
-    s_rx_pending = 0U;
+    rx_retry = 0;
     s_pid_state = 0U;
     s_pid_len = 0U;
     dbg_rx_evt = 0U;
@@ -71,21 +136,12 @@ void Serial_Init(void)
     __HAL_UART_CLEAR_FEFLAG(&SERIAL_UART);
     __HAL_UART_CLEAR_NEFLAG(&SERIAL_UART);
     __HAL_UART_CLEAR_IDLEFLAG(&SERIAL_UART);
-    HAL_UARTEx_ReceiveToIdle_DMA(&SERIAL_UART, rx_buffer, RX_BUFFER_SIZE);
-    __HAL_DMA_DISABLE_IT(SERIAL_UART.hdmarx, DMA_IT_HT);
-
-    /* 遥控器（USART10 / PE2）：接收和解析都封装在 remote_control 模块里 */
-    RemoteControl_Init();
+    RxStart();
 }
 
-/* 运行时 ORE/FE/NE 兜底：清错误标志并置 pending，让 Console 任务走 Serial_RxPoll() 重开接收 */
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart) {
-    if (huart->Instance == SERIAL_UART_INST) {
-        __HAL_UART_CLEAR_OREFLAG(huart);
-        __HAL_UART_CLEAR_FEFLAG(huart);
-        __HAL_UART_CLEAR_NEFLAG(huart);
-        huart->ErrorCode = HAL_UART_ERROR_NONE;
-        s_rx_pending = 1U;
+    if (huart == &SERIAL_UART) {
+        rx_retry = 1U;
     }
     else if (huart->Instance == USART10) {
         RemoteControl_UartError(huart);
@@ -93,7 +149,7 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart) {
 }
 
 void UART_Print_singal(uint8_t Byte) {
-    HAL_UART_Transmit(&SERIAL_UART, (uint8_t *)&Byte, 1, HAL_MAX_DELAY);
+    TxQueue(&Byte, 1);
 }
 
 int fputc(int ch, FILE *f)
@@ -103,41 +159,28 @@ int fputc(int ch, FILE *f)
 }
 
 void Print_Array(uint8_t* Array, uint8_t length) {
-    for (uint8_t i = 0; i < length; i++) {
-        UART_Print_singal(Array[i]);
-    }
-}//这里数组首地址也可以是字符串首地址
+    TxQueue(Array, length);
+}
 
 void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
 {
-    if (huart->Instance == SERIAL_UART_INST)
-    {
-        dbg_rx_evt++;
-        if (Size > 0U) {
-            BaseType_t woken = pdFALSE;
-            (void)xStreamBufferSendFromISR(s_rx_stream, rx_buffer, Size, &woken);
-            s_rx_pending = 1U;
-            portYIELD_FROM_ISR(woken);
-        }
-        __HAL_UART_CLEAR_OREFLAG(huart);
-        /* 不在这里重开 DMA：等 Console 任务把字节读完、解析完再重开，
-         * 避免 DMA 缓冲被下一帧覆盖。 */
-    }
-    else if (huart->Instance == USART10) {
+    if (huart == &SERIAL_UART) {
+        if (huart->RxEventType == HAL_UART_RXEVENT_HT) return;
+        ++dbg_rx_evt;
+        BaseType_t woken = pdFALSE;
+        if (Size && Size <= RX_BUFFER_SIZE)
+            uart7_rx_dropped += Size - xStreamBufferSendFromISR(s_rx_stream, rx_buffer, Size, &woken);
+        RxStart();
+        portYIELD_FROM_ISR(woken);
+    } else if (huart->Instance == USART10) {
         RemoteControl_UartRxEvent(huart, Size);
     }
 }
 
-// void Serial_SendString(char *String)
 void Serial_SendString(const char *String)
 {
-    int i;
-    for (i = 0; String[i] != '\0'; i ++)//遍历字符数组（字符串），遇到字符串结束标志位后停止
-    {
-        UART_Print_singal(String[i]);		//依次调用Serial_SendByte发送每个字节数据
-    }
+    if (String) TxQueue((const uint8_t *)String, strlen(String));
 }
-
 // void Serial_Printf(char *format, ...)//这个是printf的重定义
 void Serial_Printf(const char *format, ...)//这个是printf的重定义
 {
@@ -198,30 +241,21 @@ static void Serial_ParsePidByte(uint8_t byte)
 
 void Serial_RxPoll(void)
 {
-    if (s_rx_pending == 0U) {
-        return;
-    }
-    s_rx_pending = 0U;
+    taskENTER_CRITICAL();
+    if (rx_retry && SERIAL_UART.RxState == HAL_UART_STATE_READY) RxStart();
+    /* 115200 baud 下整个队列传输约 89ms。中断丢失时异步撤销超时段。 */
+    if (active && HAL_GetTick() - tx_started > 200U) {
+        HAL_UART_AbortTransmit_IT(&SERIAL_UART);
+    } else TxKick();
+    taskEXIT_CRITICAL();
 
-    uint8_t buf[32];
-    for (;;) {
+    uint8_t buf[64];
+    for (unsigned batch = 0; batch < 4; ++batch) {
         size_t n = xStreamBufferReceive(s_rx_stream, buf, sizeof(buf), 0);
-        if (n == 0U) {
-            break;
-        }
-        for (size_t i = 0; i < n; i++) {
-            Serial_ParsePidByte(buf[i]);
-        }
+        if (!n) break;
+        for (size_t i = 0; i < n; i++) Serial_ParsePidByte(buf[i]);
     }
-
-    /* 重开前清错误标志并 AbortReceive：ORE 等错误后 HAL 内部状态可能还停在
-     * BUSY，直接 ReceiveToIdle_DMA 会静默失败（实测抓到）。 */
-    __HAL_UART_CLEAR_OREFLAG(&SERIAL_UART);
-    HAL_UART_AbortReceive(&SERIAL_UART);
-    HAL_UARTEx_ReceiveToIdle_DMA(&SERIAL_UART, rx_buffer, RX_BUFFER_SIZE);
-    __HAL_DMA_DISABLE_IT(SERIAL_UART.hdmarx, DMA_IT_HT);
 }
-
 void PID_PFINT(PID_Data * p) {
     Serial_Printf("%f,%f,%f,%f\n", p->Target,p->Actual,p->Error0,p->Out);
 }

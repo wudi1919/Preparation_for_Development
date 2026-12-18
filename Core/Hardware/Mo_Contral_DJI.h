@@ -27,9 +27,11 @@
  * 其他 CAN 通道的配置方法见函数内注释。 */
 void Mo_Time_Callback_DJI(void);
 
-/* 设置某路 CAN 上某个电机 ID 的 C610/C620 类型。
+/* 登记 GM6020 或选择 C610/C620 类型。
  * 同一路 CAN 的每个 ID 可独立选择，C610 与 C620 可混装。 */
 void Mo_Select_DJI(uint8_t Can_Ch, uint8_t id, uint8_t type);
+
+uint8_t Mo_DJI_IsConfigured(uint8_t type, uint8_t id, uint8_t ch);
 
 /* 查询某路 CAN、某个 ID 的 C610/C620 类型；返回 C610/C620，未配置返回 0 */
 uint8_t Mo_Get_C610C620_Type(uint8_t Can_Ch, uint8_t id);

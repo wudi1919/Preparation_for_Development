@@ -1,13 +1,5 @@
-//
-// Created by Ken on 2026/11/22.
-//
+#pragma once
+#include <stdint.h>
 
-#ifndef __BSP_DELAY_H__
-#define __BSP_DELAY_H__
-
-#include "main.h"
-
-/* 阻塞延时（忙等），单位毫秒。循环在函数内部实现 */
-void Delay_ms(uint32_t ms);
-
-#endif /* __BSP_DELAY_H__ */
+/* 无符号差值允许毫秒计数器回绕。 */
+uint8_t BSP_Elapsed(uint32_t now, uint32_t start, uint32_t delay_ms);

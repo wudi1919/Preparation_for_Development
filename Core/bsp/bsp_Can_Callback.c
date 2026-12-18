@@ -54,40 +54,42 @@ uint8_t DM_Can_IsEnabled(uint8_t can_ch)
  * 同时供 Mo_Contral_DJI 差分测速和位置/增量角度环使用。 */
 #define DJI_ANGLE_SCALE (360.0f / 8192.0f)   /* counts → 度 */
 
-static float   dji_angle_multiturn[3][8];    /* 多圈累计角度（度，可超360） */
-static float   dji_angle_prev_deg[3][8];     /* 上帧单圈角度（度，回卷检测） */
-static uint8_t dji_angle_valid[3][8];        /* 首帧标志 */
+typedef struct {
+    float total_deg;
+    float prev_deg;
+    uint8_t valid;
+} DJI_Angle_t;
 
-/* CAN 回调里累积：单圈角度差分 + 回卷处理，累加成连续多圈角度 */
-static void DJI_Angle_Accumulate(uint8_t c, uint8_t id, uint16_t angle_counts) {
-    float deg = (float)angle_counts * DJI_ANGLE_SCALE;
-    if (!dji_angle_valid[c][id]) {
-        dji_angle_prev_deg[c][id] = deg;
-        dji_angle_valid[c][id] = 1;
-    } else {
-        float d = deg - dji_angle_prev_deg[c][id];
+/* 按型号、CAN、ID 隔离；首帧仍作为上电相对零点。 */
+static DJI_Angle_t angles[C620 + 1][3][8];
+
+static void DJI_Angle_Accumulate(uint8_t type, uint8_t c, uint8_t id, uint16_t counts) {
+    DJI_Angle_t *a = &angles[type][c][id];
+    float deg = (float)counts * DJI_ANGLE_SCALE;
+    if (a->valid) {
+        float d = deg - a->prev_deg;
         if (d >  180.0f) d -= 360.0f;
         if (d < -180.0f) d += 360.0f;
-        dji_angle_multiturn[c][id] += d;
-        dji_angle_prev_deg[c][id] = deg;
+        a->total_deg += d;
     }
+    a->prev_deg = deg;
+    a->valid = 1U;
 }
 
-/**
- * @brief  读取多圈累计角度（度，可超 360）
- * @param  can_ch  CAN 通道 1~3
- * @param  id      电机 ID 1~8
- * @return 累计角度（度，带符号，可超 360）
- */
-float DJI_Angle_MultiTurn_Deg(uint8_t can_ch, uint8_t id) {
-    if (can_ch == 0 || can_ch > 3 || id == 0 || id > 8) return 0.0f;
+float DJI_Angle_ByType_Deg(uint8_t type, uint8_t can_ch, uint8_t id) {
+    if (!Mo_DJI_IsConfigured(type, id, can_ch)) return 0.0f;
     uint32_t primask = __get_PRIMASK();
     __disable_irq();
-    float a = dji_angle_multiturn[can_ch - 1][id - 1];
+    float a = angles[type][can_ch - 1][id - 1].total_deg;
     if (!primask) __enable_irq();
     return a;
 }
 
+float DJI_Angle_MultiTurn_Deg(uint8_t can_ch, uint8_t id) {
+    /* 兼容旧接口：同号时优先 C610/C620，未登记时回退到 GM6020。 */
+    uint8_t type = Mo_Get_C610C620_Type(can_ch, id);
+    return DJI_Angle_ByType_Deg(type == 0U ? GM6020 : type, can_ch, id);
+}
 /* bsp_fdcan.c 里的接收缓冲与 ID（全局，此处 extern 引用，不拷贝） */
 extern uint8_t  rx_data1[64];
 extern uint16_t rec_id1;
@@ -142,12 +144,12 @@ void Can_Data_Processing_DJI(uint8_t Can_Ch) {
         uint8_t ctype = DJI_C610C620_Type[c][id - 1U];
         if (ctype == C610) {
             /* C610：累积多圈角度（测速在 Mo_Contral_DJI 用多圈角度差分做） */
-            DJI_Angle_Accumulate(c, id - 1, angle);
+            DJI_Angle_Accumulate(ctype, c, id - 1, angle);
             return;
         }
         if (ctype == C620) {
             /* C620 用回报转速直接做速度环反馈；同时累积多圈角度，供位置/增量环使用 */
-            DJI_Angle_Accumulate(c, id - 1, angle);
+            DJI_Angle_Accumulate(ctype, c, id - 1, angle);
             C620_stat[c][id - 1].Speed.Actual += SPEED_LPF_ALPHA * (speed - C620_stat[c][id - 1].Speed.Actual);
             return;
         }
@@ -156,7 +158,9 @@ void Can_Data_Processing_DJI(uint8_t Can_Ch) {
     /* GM6020：反馈 ID = 0x204 + ID（1~7），同样用多圈角度差分（补上 C610 已有的测速能力） */
     if (rec_id > GM6020_CALLBACK && rec_id <= GM6020_CALLBACK + 7) {
         id = (uint8_t)(rec_id - GM6020_CALLBACK);  /* 1~7 */
-        DJI_Angle_Accumulate(c, id - 1, angle);
+        if (Mo_DJI_IsConfigured(GM6020, id, Can_Ch)) {
+            DJI_Angle_Accumulate(GM6020, c, id - 1, angle);
+        }
     }
 }
 

@@ -51,6 +51,14 @@ typedef enum {
 } DJI_CtrlMode;
 
 typedef struct {
+    float    target_deg;    /* 绝对多圈目标 */
+    float    v_limit;       /* 本段限速 RPM */
+    float    last_remain;   /* 上一周期剩余角度 */
+    uint16_t stall_ms;      /* 饱和不动累计时间 */
+    uint8_t  state;         /* Mo_MoveState_t */
+} Mo_Move_t;
+
+typedef struct {
     PID_Data    Speed;          // 速度环（位置式 PID）→ 力矩/电压
     IncPID_Data Pos;            // 位置环（增量式 PID）→ 目标转速
     float       LastTurnDeg;    // 上次测速采样的累计角度，做差分测速（度）
@@ -59,6 +67,7 @@ typedef struct {
     float       IncStartDeg;    // 增量模式起点累计角度（度）
     float       GravityK;       // 重力前馈增益（输出单位）
     float       GravityPhase;   // 重力前馈相位（度）
+    Mo_Move_t Move;       /* 每台 DJI 电机独立的运动状态 */
 } Mo_PID_Data;
 
 typedef enum {

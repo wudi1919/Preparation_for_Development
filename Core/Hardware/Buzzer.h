@@ -14,11 +14,9 @@ void Buzzer_Init(void);
 void Buzzer_On(void);
 void Buzzer_Off(void);
 
-/* 非阻塞：开始响 ms 毫秒，需在主循环里周期调用 Buzzer_Process 才会自动停 */
+/* 立即返回。Monitor 周期推进，最后一段静音结束后 Busy 清零。 */
 void Buzzer_Beep(uint16_t ms);
-
-/* 非阻塞：主循环里周期调用，到时间自动关 */
+void Buzzer_Alarm(uint8_t ms, uint8_t times);
 void Buzzer_Process(void);
-
-void Buzzer_Alarm(uint8_t ms ,uint8_t Times);
-#endif //H7_PREPARED_DEVELOPMENT_BUZZER_H
+uint8_t Buzzer_Busy(void);
+#endif
