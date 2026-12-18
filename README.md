@@ -500,7 +500,22 @@ if (RemoteControl_IsConnected()) {
 
 ## 12. 报警类型（蜂鸣器）
 
-修改 [Buzzer.c 顶部的 startup_music](Core/Hardware/Buzzer.c) 即可换曲。每项为 `{频率Hz, 时长ms}`，0 Hz 表示休止。清空为 `static const Note startup_music[] = {};` 后跳过音乐，保留两声启动提示。
+### 启动音乐《兰花草》
+
+每次上电或复位后，蜂鸣器先响两声，再完整播放一次《兰花草》（含尾奏，约 25 秒）。最后一个音符结束后，`Music` 任务恢复报警频率并退出。
+
+换曲时只需修改 [Buzzer.c 顶部的 startup_music](Core/Hardware/Buzzer.c)，重新编译并烧录。每项依次填写频率（Hz）和时长（ms）。例如下面的乐谱先播放 440 Hz，再休止 100 ms，最后播放 523 Hz。
+
+```c
+static const Note startup_music[] = {
+    {440, 300}, {0, 100}, {523, 300},
+};
+```
+
+将乐谱清空为 `static const Note startup_music[] = {};` 即可跳过音乐，保留两声启动提示。
+
+### 播放期间的报警
+
 音乐播放期间控制、掉线检测、按键和喂狗照常执行。掉线报警声音等乐曲结束后才开始，已静音、清除或恢复的故障不响。短按静音只作用于故障报警。需要立即听到故障时请留空乐谱。
 
 | 报警类型 | 触发条件 | 声音节奏 | 解除/结束 |
