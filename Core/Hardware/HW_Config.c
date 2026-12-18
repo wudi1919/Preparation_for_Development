@@ -195,11 +195,6 @@ void Mo_Init(void) {
 }
 
 /* ==================== DM 配置表只读访问 ==================== */
-uint32_t HW_DM_Config_Count(void)
-{
-    return (uint32_t)DM_CFG_NUM;
-}
-
 uint8_t HW_DM_Config_Get(uint32_t index, uint8_t *can_ch, uint16_t *can_id)
 {
     if (index >= DM_CFG_NUM) return 0U;

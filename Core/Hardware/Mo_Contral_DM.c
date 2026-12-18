@@ -407,10 +407,12 @@ static void DM_Traj_Step(DM_Mo_Data *m, float dt, float *p_des, float *v_des)
 
 /* 【周期回调】由 MotorCtrl 任务调用，周期必须与 PID dt（20ms）一致。
  * 速度模式 → 发 0x200+ID 的速度帧（电机内部速度环）；
- * 定角度/增量 → MCU 只做斜坡，MIT 帧里带电机内部 Kp/Kd 做位置保持。 */
+ * 定角度/增量 → MCU 只做斜坡，MIT 帧里带电机内部 Kp/Kd 做位置保持。
+ * 链路监视也在这个已有遍历中顺带完成，不再额外扫配置表。 */
 void Mo_Time_Callback_DM(void)
 {
     const float dt = 0.02f;
+    const uint32_t now = HAL_GetTick();
 
     for (uint8_t ci = 0; ci < 3; ci++) {
         if (!DM_Can_IsEnabled((uint8_t)(ci + 1))) continue;   /* 该通道未使能 */
@@ -423,9 +425,27 @@ void Mo_Time_Callback_DM(void)
             if (m->proto == NULL) continue;
             if (m->p_max <= 0.0f || m->v_max <= 0.0f || m->t_max <= 0.0f) continue; /* 量程未标定 */
 
+            /* 链路监视：100ms 内没有 ERR=1 反馈 -> 补发一次使能；
+             * 再超时仍无 ERR=1 -> 置失效标志（锁存）。 */
+            if (!m->link_started) {
+                m->link_started = 1U;
+                m->last_en_fb_tick = now;
+            }
+            if (!m->link_fault) {
+                if ((uint32_t)(now - m->last_en_fb_tick) >= DM_LINK_TIMEOUT_MS) {
+                    if (!m->link_retry_sent) {
+                        DM_Enable_Motor((uint8_t)(ci + 1U), m->can_id);
+                        m->link_retry_sent = 1U;
+                        m->last_en_fb_tick = now;
+                    } else {
+                        m->link_fault = 1U;
+                        g_dm_motor_fault = 1U;
+                    }
+                }
+            }
+
             if (!m->fb_valid) {
-                /* 尚未收到反馈：只发零力矩，不在这里周期性补发使能。
-                 * 使能补发/失效判定由 MotorCtrl 按 HW_Config 的 DM 配置表统一处理，
+                /* 尚未收到反馈：只发零力矩。使能补发已由上面的链路监视处理，
                  * 这样每台电机在一次失联中最多补发一次。 */
                 DM_Pack_MIT(m, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, CAN_DM[ci][i]);
                 fdcanx_send_data(h, (uint16_t)(m->proto->bar_mit + m->can_id), CAN_DM[ci][i], 8);

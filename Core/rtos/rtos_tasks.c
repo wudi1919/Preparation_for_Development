@@ -95,45 +95,10 @@ static void MotorCtrl_ApplyPidConfig(const MotorPidConfigCmd_t *cmd)
     PID_config(&stat->Speed, cmd->kp, cmd->ki, cmd->kd, cmd->out_max, cmd->int_max);
 }
 
-/* ---------------- DM 链路监视 ----------------
- * 按 HW_Config 的 DM 配置表逐个目标检查（每 20ms 调一次）：
- *   1) 超过 DM_LINK_TIMEOUT_MS 没有收到 ERR=1（已使能）反馈 -> 补发一次使能；
- *   2) 补发后仍超过一个窗口没有 ERR=1 反馈 -> 置电机失效标志（锁存）。
- * 注意不是看到任意反馈就算成功；DM 在无反馈/回复写 ERR=0 时都不算使能确认。
- */
-static void DM_LinkCheck(void)
-{
-    uint32_t now = HAL_GetTick();
-
-    for (uint32_t i = 0U; i < HW_DM_Config_Count(); i++) {
-        uint8_t can_ch;
-        uint16_t motor_id;
-        if (!HW_DM_Config_Get(i, &can_ch, &motor_id)) continue;
-
-        DM_Mo_Data *m = &Mo_Setting[can_ch - 1U][motor_id - 1U];
-
-        if (!m->link_started) {
-            m->link_started = 1U;
-            m->last_en_fb_tick = now;
-        }
-        if (m->link_fault) continue;
-
-        if ((uint32_t)(now - m->last_en_fb_tick) >= DM_LINK_TIMEOUT_MS) {
-            if (!m->link_retry_sent) {
-                DM_Enable_Motor(can_ch, motor_id);
-                m->link_retry_sent = 1U;
-                m->last_en_fb_tick = now;   /* 开始等待补发后的 ERR=1 确认 */
-            } else {
-                m->link_fault = 1U;
-                g_dm_motor_fault = 1U;
-            }
-        }
-    }
-}
-
 /* ---------------- MotorCtrl 任务 ----------------
  * 替代原 TIM17 20ms 中断回调，并接管所有 CAN 发送。
  * 本任务不做串口打印、不阻塞在锁上。
+ * DM 链路监视已并入 Mo_Time_Callback_DM() 的现有电机遍历，不额外扫表。
  */
 void MotorCtrl_Task(void *argument)
 {
@@ -148,10 +113,8 @@ void MotorCtrl_Task(void *argument)
             MotorCtrl_ApplyPidConfig(&cmd);
         }
 
-        /* 2. DM 链路监视：补发最多一次，仍未确认则置失效标志 */
-        DM_LinkCheck();
-
-        /* 3. 原 TIM17 回调内容：PID + CAN 发送 */
+        /* 2. 原 TIM17 回调内容：PID + CAN 发送。
+         *    DM 链路监视在 Mo_Time_Callback_DM() 的电机遍历里顺带完成。 */
         Mo_Time_Callback_DJI();
         Mo_Time_Callback_DM();
 
