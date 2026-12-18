@@ -110,7 +110,7 @@ typedef struct  {
     /* 链路监视：反馈中断和 MotorCtrl 共同维护。
      * ERR=1 才代表已使能；link_retry_sent 标记首次超时已补发使能。 */
     volatile uint32_t last_en_fb_tick;  /* 最近一次 ERR=1 反馈时刻 */
-    uint8_t  link_started;              /* 链路计时已启动 */
+    uint8_t  link_rounds;               /* 0: initial, 1: first control done, 2: monitoring */
     volatile uint8_t link_retry_sent;   /* 本次失联已补发过使能(用于置失效判定) */
     uint8_t link_offline;               /* 实际掉线，连续两帧 ERR=1 后恢复 */
     volatile uint8_t link_fault;        /* 对外报告，长按可清除，不影响重连 */

@@ -408,8 +408,15 @@ static void DM_Traj_Step(DM_Mo_Data *m, float dt, float *p_des, float *v_des)
 
 /* 判断链路是否掉线：超过 DM_LINK_TIMEOUT_MS 没有收到 ERR=1 反馈。
  * 用无符号差并排除时间戳比 now 还新的情况，避免刚收到的反馈被误判成掉线。 */
-static uint8_t DM_IsLinkOffline(const DM_Mo_Data *m, uint32_t now)
+static uint8_t DM_IsLinkOffline(DM_Mo_Data *m, uint32_t now)
 {
+    /* Per motor: send control on round 1, arm the timeout on round 2. */
+    if (m->link_rounds < 2U) {
+        if (++m->link_rounds == 2U) {
+            m->last_en_fb_tick = now;
+        }
+        return 0U;
+    }
     uint32_t elapsed = (uint32_t)(now - m->last_en_fb_tick);
     return (elapsed >= DM_LINK_TIMEOUT_MS && elapsed < 0x80000000U) ? 1U : 0U;
 }
@@ -439,10 +446,6 @@ void Mo_Time_Callback_DM(void)
              * 掉线时就在这个分支里补发使能，在线时不发。
              * 第二次掉线窗口仍无 ERR=1 就置失效标志；失效期间继续每 100ms 补发使能。
              * 失效后连续收到 2 帧 ERR=1 -> 清除该电机 link_offline，恢复正常控制并停止发使能。 */
-            if (!m->link_started) {
-                m->link_started = 1U;
-                m->last_en_fb_tick = now;
-            }
             if (m->link_offline && m->err1_streak >= DM_RECOVERY_ERR1_FRAMES) {
                 m->link_offline = 0U;
                 m->link_retry_sent = 0U;
