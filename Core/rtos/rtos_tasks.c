@@ -28,6 +28,7 @@
 #include "imu_quaternion.h"
 #include "HW_Config.h"
 #include "Buzzer.h"
+#include "Alarm.h"
 #include "Power_Contral.h"
 #include "bsp_delay.h"
 
@@ -202,11 +203,16 @@ void Monitor_Task(void *argument)
         if (motors_initialized && !startup_started) {
             Buzzer_Alarm(100U, 2U);
             startup_started = 1;
-        } else if (startup_started && !Buzzer_Busy()) {
-            startup_complete = 1;
-            if (!g_dm_motor_fault) {
+        } else if (startup_started && !startup_complete) {
+            if (!Buzzer_Busy()) {
+                startup_complete = 1;
+                Buzzer_StartMusic();
+            }
+        } else if (startup_complete) {
+            if (!Alarm_Audible()) {
+                if (alarm_started) Buzzer_Off();
                 alarm_started = 0;
-            } else if (!alarm_started || BSP_Elapsed(now, last_alarm, cycle)) {
+            } else if (!Buzzer_Busy() && (!alarm_started || BSP_Elapsed(now, last_alarm, cycle))) {
                 Buzzer_Alarm(DM_ALARM_BEEP_MS, DM_ALARM_BEEP_TIMES);
                 last_alarm = now;
                 alarm_started = 1;

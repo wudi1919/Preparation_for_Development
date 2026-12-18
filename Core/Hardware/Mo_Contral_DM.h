@@ -108,12 +108,13 @@ typedef struct  {
     uint8_t fb_valid;           /* 1 = 收到过有效反馈 */
 
     /* 链路监视：反馈中断和 MotorCtrl 共同维护。
-     * ERR=1 才代表已使能；link_retry_sent 保证一次失联只补发一次使能。 */
+     * ERR=1 才代表已使能；link_retry_sent 标记首次超时已补发使能。 */
     volatile uint32_t last_en_fb_tick;  /* 最近一次 ERR=1 反馈时刻 */
     uint8_t  link_started;              /* 链路计时已启动 */
     volatile uint8_t link_retry_sent;   /* 本次失联已补发过使能(用于置失效判定) */
-    volatile uint8_t link_fault;        /* 电机失效标志（连续两帧 ERR=1 可恢复） */
-    volatile uint8_t err1_streak;       /* link_fault 期间连续 ERR=1 帧数 */
+    uint8_t link_offline;               /* 实际掉线，连续两帧 ERR=1 后恢复 */
+    volatile uint8_t link_fault;        /* 对外报告，长按可清除，不影响重连 */
+    volatile uint8_t err1_streak;       /* link_offline 期间连续 ERR=1 帧数 */
 } DM_Mo_Data;
 
 /* 1E / 2E 两套协议实例（定义在 Mo_Contral_DM.c） */

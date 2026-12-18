@@ -56,7 +56,7 @@ uint8_t DM_Can_IsEnabled(uint8_t can_ch)
 
 typedef struct {
     float total_deg;
-    float prev_deg;
+    float encoder_deg;
     uint8_t valid;
 } DJI_Angle_t;
 
@@ -67,24 +67,34 @@ static void DJI_Angle_Accumulate(uint8_t type, uint8_t c, uint8_t id, uint16_t c
     DJI_Angle_t *a = &angles[type][c][id];
     float deg = (float)counts * DJI_ANGLE_SCALE;
     if (a->valid) {
-        float d = deg - a->prev_deg;
+        float d = deg - a->encoder_deg;
         if (d >  180.0f) d -= 360.0f;
         if (d < -180.0f) d += 360.0f;
         a->total_deg += d;
     }
-    a->prev_deg = deg;
+    a->encoder_deg = deg;
     a->valid = 1U;
 }
 
-float DJI_Angle_ByType_Deg(uint8_t type, uint8_t can_ch, uint8_t id) {
-    if (!Mo_DJI_IsConfigured(type, id, can_ch)) return 0.0f;
+uint8_t DJI_ReadAngles(uint8_t type, uint8_t can_ch, uint8_t id,
+                       float *encoder_deg, float *total_deg)
+{
+    if (!Mo_DJI_IsConfigured(type, id, can_ch)) return 0U;
     uint32_t primask = __get_PRIMASK();
     __disable_irq();
-    float a = angles[type][can_ch - 1][id - 1].total_deg;
+    DJI_Angle_t a = angles[type][can_ch - 1][id - 1];
     if (!primask) __enable_irq();
-    return a;
+    if (!a.valid) return 0U;
+    if (encoder_deg) *encoder_deg = a.encoder_deg;
+    if (total_deg) *total_deg = a.total_deg;
+    return 1U;
 }
 
+float DJI_Angle_ByType_Deg(uint8_t type, uint8_t can_ch, uint8_t id) {
+    float total = 0.0f;
+    DJI_ReadAngles(type, can_ch, id, NULL, &total);
+    return total;
+}
 float DJI_Angle_MultiTurn_Deg(uint8_t can_ch, uint8_t id) {
     /* 兼容旧接口：同号时优先 C610/C620，未登记时回退到 GM6020。 */
     uint8_t type = Mo_Get_C610C620_Type(can_ch, id);
@@ -133,6 +143,7 @@ void Can_Data_Processing_DJI(uint8_t Can_Ch) {
 
     /* 大端解析：机械角 0~8191，转速 rpm */
     uint16_t angle = (uint16_t)((rx_data[0] << 8) | rx_data[1]);
+    if (angle >= 8192U) return;
     int16_t  speed = (int16_t)((rx_data[2] << 8) | rx_data[3]);
 
     uint8_t c  = Can_Ch - 1;
@@ -227,7 +238,7 @@ void Can_Data_Processing_DM(uint8_t Can_Ch) {
         m->err      = (uint8_t)((rx_data[0] >> m->proto->fb_err_shift) & 0x0F);
 
         /* 只有 ERR=1 才算“已使能”的确认反馈；记录时刻用于 MotorCtrl 的链路监视。
-         * 失效状态下要求连续收到两帧 ERR=1 才清除 link_fault（在回调里执行）。 */
+         * MotorCtrl 在连续两帧 ERR=1 后解除实际掉线状态。 */
         if (m->err == 1U) {
             m->last_en_fb_tick = HAL_GetTick();
             m->link_retry_sent = 0U;

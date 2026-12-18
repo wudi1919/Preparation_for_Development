@@ -26,6 +26,10 @@ void Can_Data_Processing_DJI(uint8_t Can_Ch);
  * 解出位置/速度/力矩，并做 ±p_max 回卷累计成多圈角度 */
 void Can_Data_Processing_DM(uint8_t Can_Ch);
 
+/* 同一帧的单圈编码器角与首帧起算的累计角；无反馈返回 0。 */
+uint8_t DJI_ReadAngles(uint8_t type, uint8_t can_ch, uint8_t id,
+                       float *encoder_deg, float *total_deg);
+
 /* 同一 CAN 上不同型号同号时使用带型号的接口。 */
 float DJI_Angle_ByType_Deg(uint8_t type, uint8_t can_ch, uint8_t id);
 

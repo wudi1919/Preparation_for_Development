@@ -16,6 +16,10 @@ typedef enum {
 } WDG_Task_t;
 
 #define WDG_BIT(task) (1UL << (task))
+/* 独立于任务心跳掩码的内核故障位。 */
+#define WDG_FAULT_STACK  0x10UL
+#define WDG_FAULT_HEAP   0x20UL
+extern char wdg_last_stack_task[];
 extern volatile uint32_t wdg_timeout_mask;
 extern volatile uint32_t wdg_latched_mask;
 extern volatile uint32_t wdg_console_timeouts;

@@ -7,10 +7,11 @@
 
 #include "tim.h"
 
-/* 有源蜂鸣器：TIM12_CH2（PB15）PWM 驱动
+/* 无源蜂鸣器：TIM12_CH2（PB15）PWM 驱动
  * 占空比 > 0 响，= 0 静音 */
 
 void Buzzer_Init(void);
+void Buzzer_StartMusic(void);
 void Buzzer_On(void);
 void Buzzer_Off(void);
 

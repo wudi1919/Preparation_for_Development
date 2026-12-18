@@ -129,7 +129,7 @@ void Mo_Callback_DJI(uint8_t Can_Ch,uint8_t GM6020_Ch,uint8_t C620_And_C610_Ch) 
 #define MO_MOVE_STALL_DEG    20.0f     /* 判定“没在前进”的角度门限 */
 
 /* 每个控制周期调用一次：规划速度上限 → 写进位置环 Output 限幅 */
-static void Mo_Move_Tick(Mo_PID_Data *stat, float mt)
+static void Mo_Move_Tick(Mo_PID_Data *stat, float mt, float encoder_deg)
 {
     Mo_Move_t *m = &stat->Move;
     if (m->state != MO_MOVE_RUN) return;
@@ -138,9 +138,7 @@ static void Mo_Move_Tick(Mo_PID_Data *stat, float mt)
 
     /* 到位：锁在“当前实际角度”，不往指令终点再顶，避免堵转 */
     if (fabsf(remain) < MO_MOVE_ARRIVE_DEG) {
-        float a = fmodf(mt, 360.0f);
-        if (a < 0.0f) a += 360.0f;
-        stat->PosTargetDeg = a;
+        stat->PosTargetDeg = encoder_deg;
         stat->Pos.OutMax   = m->v_limit;   /* 恢复保持时的速度上限 */
         stat->CtrlMode = DJI_CTRL_POSITION;
         m->state = MO_MOVE_HOLD;
@@ -177,8 +175,14 @@ static void Mo_Move_Tick(Mo_PID_Data *stat, float mt)
 
 static void Mo_PID_Speed_Calc_DJI(Mo_PID_Data *stat, uint8_t type, uint8_t id, uint8_t can_Ch) {
     /* 0. 精确增量运动状态机：规划速度、到位锁定、堵转保护 */
-    float angle = DJI_Angle_ByType_Deg(type, can_Ch, id);
-    Mo_Move_Tick(stat, angle);
+    float angle = 0.0f, encoder_deg = 0.0f;
+    if (!DJI_ReadAngles(type, can_Ch, id, &encoder_deg, &angle) &&
+        stat->CtrlMode != DJI_CTRL_SPEED) {
+        /* 首帧前位置未知，不能把 0° 当成反馈。 */
+        Mo_Set_current_DJI(type, id, 0, can_Ch);
+        return;
+    }
+    Mo_Move_Tick(stat, angle, encoder_deg);
 
     /* 1. 测速：C610/GM6020 用多圈角度差分 → RPM，叠一阶 LPF。
      *    角度差分精度 ±0.37 RPM，远优于电调直报速度。C620 直报速度已在 CAN 回调低通。 */
@@ -193,10 +197,10 @@ static void Mo_PID_Speed_Calc_DJI(Mo_PID_Data *stat, uint8_t type, uint8_t id, u
 
     /* 2. 位置环（串级外环，增量式 PID）：输出目标转速，覆盖速度环 Target */
     if (stat->CtrlMode == DJI_CTRL_POSITION || stat->CtrlMode == DJI_CTRL_INCREMENT) {
-        float actual_deg = angle;
+        float actual_deg = stat->CtrlMode == DJI_CTRL_POSITION ? encoder_deg : angle;
         float target_deg;
         if (stat->CtrlMode == DJI_CTRL_POSITION) {
-            /* 绝对位置：把 0~360° 目标映射到离当前累计角度最近的等价角（最短路径） */
+            /* 绝对位置：把 0~360° 目标映射到离当前编码器角度最近的等价角（最短路径） */
             float diff = fmodf(stat->PosTargetDeg - actual_deg, 360.0f);
             if (diff >  180.0f) diff -= 360.0f;
             if (diff < -180.0f) diff += 360.0f;
@@ -215,10 +219,7 @@ static void Mo_PID_Speed_Calc_DJI(Mo_PID_Data *stat, uint8_t type, uint8_t id, u
     /* 4. 重力前馈（仅位置/增量模式）：加在力矩上，补偿重力负载稳态误差 */
     float out = stat->Speed.Out;
     if (stat->CtrlMode == DJI_CTRL_POSITION || stat->CtrlMode == DJI_CTRL_INCREMENT) {
-        float actual_deg = angle;
-        float a = fmodf(actual_deg, 360.0f);
-        if (a < 0.0f) a += 360.0f;
-        out += stat->GravityK * sinf((a + stat->GravityPhase) * (3.14159265f / 180.0f));
+        out += stat->GravityK * sinf((encoder_deg + stat->GravityPhase) * (3.14159265f / 180.0f));
     }
 
     /* 总输出限幅（速度环 PID + 前馈，统一按速度环 OutMax 限） */

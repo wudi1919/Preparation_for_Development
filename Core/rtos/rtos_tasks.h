@@ -1,6 +1,6 @@
 //
 // FreeRTOS 任务实现与对象初始化。
-// 任务本身由 CubeMX 根据 .ioc 的 FreeRTOS.Tasks01 创建；
+// 按键任务在 RTOS_THREADS 创建，其余任务由 CubeMX 根据 .ioc 的 FreeRTOS.Tasks01 创建；
 // 这里只放任务体、电机命令队列和对外接口。
 //
 
@@ -27,6 +27,7 @@ void RC_Task(void *argument);
 void IMU_Task(void *argument);
 void Monitor_Task(void *argument);
 void Console_Task(void *argument);
+void Button_Task(void *argument);
 
 #ifdef __cplusplus
 }

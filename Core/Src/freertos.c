@@ -140,7 +140,10 @@ void MX_FREERTOS_Init(void) {
   ConsoleHandle = osThreadNew(StartConsole, NULL, &Console_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
-  /* 任务由 CubeMX 按 .ioc 中的 Tasks 列表创建，入口函数见下方各 StartXxx。 */
+  static const osThreadAttr_t button_attr = {
+    .name = "Button", .stack_size = 256U * 4U, .priority = osPriorityBelowNormal
+  };
+  if (osThreadNew(Button_Task, NULL, &button_attr) == NULL) Error_Handler();
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */

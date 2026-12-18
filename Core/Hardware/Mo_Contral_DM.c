@@ -3,6 +3,7 @@
 //
 
 #include "Mo_Contral_DM.h"
+#include "Alarm.h"
 #include "fdcan.h"
 #include "bsp_fdcan.h"
 #include "bsp_Can_Callback.h"
@@ -421,7 +422,7 @@ void Mo_Time_Callback_DM(void)
 {
     const float dt = 0.02f;
     const uint32_t now = HAL_GetTick();
-    uint8_t any_fault = 0U;
+    uint32_t offline = 0U;
 
     for (uint8_t ci = 0; ci < 3; ci++) {
         if (!DM_Can_IsEnabled((uint8_t)(ci + 1))) continue;   /* 该通道未使能 */
@@ -437,19 +438,19 @@ void Mo_Time_Callback_DM(void)
             /* 链路监视：掉线判定只由 DM_IsLinkOffline() 在一处完成；
              * 掉线时就在这个分支里补发使能，在线时不发。
              * 第二次掉线窗口仍无 ERR=1 就置失效标志；失效期间继续每 100ms 补发使能。
-             * 失效后连续收到 2 帧 ERR=1 -> 清除该电机 link_fault，恢复正常控制并停止发使能。 */
+             * 失效后连续收到 2 帧 ERR=1 -> 清除该电机 link_offline，恢复正常控制并停止发使能。 */
             if (!m->link_started) {
                 m->link_started = 1U;
                 m->last_en_fb_tick = now;
             }
-            if (m->link_fault && m->err1_streak >= DM_RECOVERY_ERR1_FRAMES) {
-                m->link_fault = 0U;
+            if (m->link_offline && m->err1_streak >= DM_RECOVERY_ERR1_FRAMES) {
+                m->link_offline = 0U;
                 m->link_retry_sent = 0U;
                 m->err1_streak = 0U;
             }
             if (DM_IsLinkOffline(m, now)) {
-                if (!m->link_fault && m->link_retry_sent) {
-                    m->link_fault = 1U;
+                if (!m->link_offline && m->link_retry_sent) {
+                    m->link_offline = 1U;
                     m->err1_streak = 0U;
                 }
                 /* 掉线时统一在这里发使能帧 */
@@ -457,9 +458,7 @@ void Mo_Time_Callback_DM(void)
                 m->link_retry_sent = 1U;
                 m->last_en_fb_tick = now;
             }
-            if (m->link_fault) {
-                any_fault = 1U;
-            }
+            if (m->link_offline) offline |= ALARM_DM_BIT(ci, i);
 
             if (!m->fb_valid) {
                 /* 尚未收到反馈：只发零力矩。使能补发由上面的链路监视按超时周期处理，
@@ -498,5 +497,10 @@ void Mo_Time_Callback_DM(void)
     }
 
     /* 任一电机仍失效，全局标志保持；全部恢复后自动清报警。 */
-    g_dm_motor_fault = any_fault;
+    uint32_t reported = Alarm_Update(ALARM_DM_MASK, offline);
+    for (unsigned ci = 0; ci < 3; ++ci) {
+        for (unsigned i = 0; i < 8; ++i)
+            Mo_Setting[ci][i].link_fault = (reported & ALARM_DM_BIT(ci, i)) != 0U;
+    }
+    g_dm_motor_fault = reported != 0U;
 }

@@ -19,9 +19,9 @@
 ## 0. FreeRTOS 任务架构
 
 当前版本已经从裸机工程（TIM14/TIM17 中断 + `main` 主循环）迁移到 FreeRTOS + CMSIS-RTOS2。
-任务名、优先级、栈大小统一配置在 [H7_prepared_Development.ioc](H7_prepared_Development.ioc) 的
+原有五个任务的参数配置在 [H7_prepared_Development.ioc](H7_prepared_Development.ioc) 的
 `FREERTOS.Tasks01` 中；CubeMX 生成的 `StartXxx()` 只是入口包装，任务体在
-[rtos_tasks.c](Core/rtos/rtos_tasks.c)。
+[rtos_tasks.c](Core/rtos/rtos_tasks.c)。按键任务由 freertos.c 的 RTOS_THREADS 用户区创建，任务体在 [button_task.c](Core/rtos/button_task.c)。
 
 | 任务 | 触发/周期 | 优先级（CMSIS） | 栈 | 主要职责 |
 |---|---|---|---|---|
@@ -29,15 +29,17 @@
 | RC | 每 1 ms 非阻塞读取 USART10 字节流 | `osPriorityAboveNormal` (32) | 512 词 / 2048 B | CRSF 解析、链路超时状态 |
 | IMU | 每 1 ms 推进，5 ms 采样（200 Hz） | `osPriorityNormal` (24) | 512 词 / 2048 B | BMI088 采样、零偏补偿、姿态解算 |
 | Monitor | 20 ms | `osPriorityBelowNormal` (16) | 256 词 / 1024 B | 每 20 ms 检查心跳，健康时约 100 ms 喂 IWDG1；DM 失效时蜂鸣器报警（4 次 + 停顿） |
+| Music | 上电一次，约 25 s | `osPriorityBelowNormal` (16) | 256 词 / 1024 B | 按表播放后退出，空表不创建 |
+| Button | 10 ms | `osPriorityBelowNormal` (16) | 256 词 / 1024 B | PA15 用户键消抖、静音和清错 |
 | Console | 10 ms | `osPriorityLow` (8) | 1024 词 / 4096 B | UART7 调参帧解析、遥测打印、调参入队 |
 
-- 5 个业务任务栈合计 12,288 B，`configTOTAL_HEAP_SIZE = 24,576`；此外还有 FreeRTOS 的 Idle、Timer Service 系统任务。
+- 6 个常驻业务任务栈合计 13,312 B，播放时另加 1,024 B，`configTOTAL_HEAP_SIZE = 24,576`；此外还有 FreeRTOS 的 Idle、Timer Service 系统任务。
 - 队列/缓冲：`motor_cmd_q`（CMSIS 消息队列，深 8，Console → MotorCtrl，当前用于 PID 调参）；UART7、USART10 各一个 512 B 静态 stream buffer（中断 → 任务）。
 - IMU 任务和四元数积分共用 `IMU_SAMPLE_HZ`（Core/BMI1088/imu_quaternion.h），频率需能整除 FreeRTOS 节拍频率。上电静止标定独立执行。
 - 外设归属：SPI2 → IMU、UART7 → Console、USART10 → RC、CAN1/2/3 发送 → MotorCtrl。各外设目前都是单任务所有，因此没有引入互斥锁；电机遥测用短 `taskENTER_CRITICAL` 读取快照。
 - 原来的 TIM14/TIM17 不再启动，TIM4 只作为 CubeMX 生成的 HAL 时基；原 `My_Tim.c` 的回调已被任务替代。
 - FreeRTOS 节拍为 1 ms。SPI2 中断依次读取加速度、陀螺仪和温度。每笔采样超过 5 ms 未完成则复位 SPI2，传输错误或读回异常时延后 250 ms 重试初始化。观察 `bmi088_samples`、`bmi088_errors` 和 `imu_calibrated` 可检查进度。
-- 上电请保持静止。调度器启动后，IMU 按寄存器表分步配置，按 2 ms 间隔累计 500 个有效样本。完成标定后 MotorCtrl 打开电源并初始化电机。若标定未完成，MotorCtrl 在 1600 ms 后仍会独立启动，IMU 继续重试。两声提示结束才进入周期控制，提示音不代表 IMU 已标定。
+- 上电请保持静止。调度器启动后，IMU 按寄存器表分步配置，按 2 ms 间隔累计 500 个有效样本。完成标定后 MotorCtrl 打开电源并初始化电机。若标定未完成，MotorCtrl 在 1600 ms 后仍会独立启动，IMU 继续重试。两声提示结束后进入周期控制并开始播放音乐，提示音不代表 IMU 已标定。
 - UART7 发送使用 1024 字节环形队列和发送完成中断。队列空间不足时整次写入丢弃，`uart7_tx_dropped` 递增。接收回调复制数据后立即重启 DMA，Console 每轮最多解析 256 字节。USART10 保持 DMA + IDLE。
 - 以后如果新增第二个 SPI 设备，或有多个任务都要打印/发 CAN，再给对应总线加事务级互斥锁或日志队列。
 
@@ -51,8 +53,8 @@
 | C620 | `C620` | 电流指令 | `1000` |
 | GM6020 | `GM6020` | 电压指令 | `30000`（约 ±30V 满量程） |
 
-- DJI 按型号、CAN 通道和电机 ID 分开累计角度、维护运动状态。首帧为累计角度零点。仅已登记的电机参与 PID 计算，分组 CAN 发送方式不变。
-- GM6020 支持 ID 1~7。相同编号的 GM6020 和 C610/C620 可以独立控制，仍须避开反馈报文 ID 冲突。读取角度用 `DJI_Angle_ByType_Deg(GM6020, 1, 1)`（型号、CAN、ID）。旧接口 `DJI_Angle_MultiTurn_Deg(1, 1)` 同号时优先返回 C610/C620 的角度。
+- DJI 按型号、CAN 通道和电机 ID 分开累计角度、维护运动状态。单圈绝对位置和重力前馈使用编码器角度（0 ≤ θ < 360°）。累计角以首帧为零，供测速、增量运动和 Mo_Move_Absolute 使用。首帧前位置模式输出零电流。仅已登记的电机参与 PID 计算，分组 CAN 发送方式不变。
+- GM6020 支持 ID 1~7。相同编号的 GM6020 和 C610/C620 可以独立控制，仍须避开反馈报文 ID 冲突。用 `DJI_ReadAngles(GM6020, 1, 1, &encoder_deg, &total_deg)` 同时读取单圈角和累计角，返回 0 表示未配置或尚无首帧。仅读取累计角用 `DJI_Angle_ByType_Deg(GM6020, 1, 1)`（型号、CAN、ID）。旧接口 `DJI_Angle_MultiTurn_Deg(1, 1)` 同号时优先返回 C610/C620 的角度。
 - C610/C620 用 `Mo_Select_DJI(can_ch, id, type)` 按每个电机 ID 选择类型；同一路 CAN 的 8 个 ID 可以任意混装 C610/C620，也可以全是其中一种。
 - 同一路 CAN 上每个 ID 必须唯一；C610/C620 共用帧 ID，类型不改变 CAN ID。
 - 速度环 PID 输出限幅（`OutMax`）必须按上表设置，否则扭矩/电压量级不对。
@@ -391,7 +393,7 @@ ref += clamp(target - ref, ±step);        // 目标做成斜坡
 
 - `p_max / v_max / t_max` 必须与调试助手「控制幅值」一致，否则反馈反算和 MIT 打包整体成比例偏。
 - MIT 的 `p_des` 只能表示 **±p_max**（12.5 rad ≈ ±716°），**单次增量超过约 716° 会被截断**；多圈要分多次增量。
-- 电机靠「收到帧才回反馈」。运行中按 `ERR=1` 的已使能反馈持续监视；超过 100ms 没有收到时视为掉线并补发一次使能，之后每 100ms 继续补发使能（在线时不发使能帧）；第二次超时仍未确认就置该电机的失效标志。失效后连续收到 2 帧 `ERR=1` 才会清除该电机的失效标志；全部电机恢复后全局失效标志归零、报警停止。Monitor 任务检测到全局失效标志后会驱动蜂鸣器响 4 次并停顿。
+- 电机靠「收到帧才回反馈」。运行中按 `ERR=1` 的已使能反馈持续监视；超过 100ms 没有收到时视为掉线并补发一次使能，之后每 100ms 继续补发使能（在线时不发使能帧）；第二次超时仍未确认就置该电机的失效标志。失效后连续收到 2 帧 `ERR=1` 才会清除该电机的失效标志；全部电机恢复后全局失效标志归零、报警停止。Monitor 对未静音的报警响 4 次并停顿。按键清除报告不改变物理离线状态。
 - 同一台电机不要同时开 MCU 侧 PID 和 `kp_mit/kd_mit`，两套环会互相打架。
 - 达妙出厂是经典 CAN 1 Mbps 标准帧，总线配置用 `bsp_can_switch(&hfdcanX, CAN_CLASS, CAN_BR_1M)`。
 
@@ -421,6 +423,12 @@ ref += clamp(target - ref, ±step);        // 目标做成斜坡
 - Debug 断点暂停 IWDG1。心跳故障不会直接关闭电机输出，运动保护需单独设计。
 
 ---
+## 10.1 FreeRTOS 内存故障
+
+- `configCHECK_FOR_STACK_OVERFLOW=2` 在任务切换时检查任务栈边界的填充值。它覆盖所有 FreeRTOS 任务，不检查中断主栈，也不能保证捕获全部越界写入。Button 没有加入心跳表。
+- `configUSE_MALLOC_FAILED_HOOK=1` 监测 heap_4 的分配失败，范围不包括标准库独立的 malloc 堆。
+- 检测到上述故障后，钩子只写保留记录、屏蔽中断并等待 IWDG 复位。下次启动后查看 UART7 或 `wdg_last_fault`。0x10 表示任务栈溢出，`wdg_last_stack_task` 尽可能保留任务名；0x20 表示 FreeRTOS 堆分配失败。若故障持续发生在 Console 启动前，可能反复复位且没有串口输出。
+
 ## 11. ELRS 遥控器接收与解析（USART10 / CRSF）
 
 工程已接入 ELRS 接收机的 CRSF 串口输出：可以解析 16 个遥控通道、链路统计，并维护遥控链路状态。
@@ -492,15 +500,31 @@ if (RemoteControl_IsConnected()) {
 
 ## 12. 报警类型（蜂鸣器）
 
-当前蜂鸣器只有以下动作：
+修改 [Buzzer.c 顶部的 startup_music](Core/Hardware/Buzzer.c) 即可换曲。每项为 `{频率Hz, 时长ms}`，0 Hz 表示休止。清空为 `static const Note startup_music[] = {};` 后跳过音乐，保留两声启动提示。
+音乐播放期间控制、掉线检测、按键和喂狗照常执行。掉线报警声音等乐曲结束后才开始，已静音、清除或恢复的故障不响。短按静音只作用于故障报警。需要立即听到故障时请留空乐谱。
 
 | 报警类型 | 触发条件 | 声音节奏 | 解除/结束 |
 |---|---|---|---|
 | 上电提示音 | MotorCtrl 完成电机初始化后 | `Buzzer_Alarm(100, 2)`：响 100ms、停 100ms，共 2 次，约 400ms，异步播放 | 自动结束 |
-| DM 链路故障报警 | 已配置的 DM 电机连续两个 100ms 窗口没有收到 `ERR=1` 反馈，置该电机 `link_fault=1`；存在任一故障时 `g_dm_motor_fault=1` | Monitor 任务执行 `Buzzer_Alarm(100, 4)`：响 100ms、停 100ms，共 4 次，然后停顿 500ms；故障未消除则重复 | 故障电机连续收到 2 帧 `ERR=1` 后清除 `link_fault`；全部清除后 `g_dm_motor_fault=0`，Monitor 完成当前一轮后停止 |
+| 启动音乐 | 两声提示结束且乐谱非空 | 《兰花草》单声部旋律含尾奏，约 25 秒 | 播放一次，恢复报警频率并退出任务 |
+| DM 链路故障报警 | 已配置的 DM 电机连续两个 100ms 窗口没有收到 `ERR=1` 反馈，置该电机 `link_fault=1`；存在未清除的掉线报告时 `g_dm_motor_fault=1` | Monitor 任务执行 `Buzzer_Alarm(100, 4)`：响 100ms、停 100ms，共 4 次，然后停顿 500ms；存在未静音故障则重复 | 故障电机连续收到 2 帧 `ERR=1` 后清除 `link_fault`；全部清除后 `g_dm_motor_fault=0`，Monitor 在下次检查时停止 |
 | DJI 电机掉线报警 | 当前未实现 | 无 | — |
 
 - DM 报警只在 `Core/rtos/rtos_tasks.c` 的 Monitor 任务中触发；蜂鸣器驱动在 `Core/Hardware/Buzzer.c`（TIM12_CH2 / PB15），上电默认静音。
 - 如果 `HW_Config.c` 的 DM 配置表为空，不会产生 DM 报警；DJI 没有未接/掉线报警。
 - 报警节奏宏：`DM_ALARM_BEEP_MS=100`、`DM_ALARM_BEEP_TIMES=4`、`DM_ALARM_PAUSE_MS=500`。
 - 启动音和报警均由 Monitor 调用 `Buzzer_Process()` 推进。`Buzzer_Beep()` 和 `Buzzer_Alarm()` 立即返回。
+
+## 13. 板载用户键
+
+使用开发板配套 KEY 例程中的 PA15（低电平按下），不要按复位键。每 10 ms 采样，消抖 20 ms。
+
+| 操作 | 蜂鸣器 | 掉线状态 |
+|---|---|---|
+| 短按松开 | 当前故障静音 | 保留每台电机的 link_fault 和全局 g_dm_motor_fault |
+| 长按满 2 秒 | 当前故障静音，持续按住不重复触发 | 清除全部已登记报警报告，DM 标志在下个控制周期同步 |
+| 同一台恢复后再掉线，或另一台新增掉线 | 重新报警 | 每台按 CAN 和 ID 独立记录 |
+
+`link_offline` 表示实际掉线。按键不影响每 100 ms 补发使能、两帧 ERR=1 恢复、启动提示音或看门狗。清错不会伪造有效反馈、复位 MCU 或清除硬件故障。静音与清除状态不跨复位保留。
+
+新增报警源可在 [Alarm.h](Core/Hardware/Alarm.h) 分配独立位，任务中调用 `Alarm_Update(来源掩码, 当前故障位)`，恢复时也要上报 0。低 24 位属于 DM，剩余 8 位预留。用 `Alarm_Reported()` 查看未清除报告，`Alarm_Audible()` 查看当前需要发声的故障。
