@@ -413,6 +413,7 @@ void Mo_Time_Callback_DM(void)
 {
     const float dt = 0.02f;
     const uint32_t now = HAL_GetTick();
+    uint8_t any_fault = 0U;
 
     for (uint8_t ci = 0; ci < 3; ci++) {
         if (!DM_Can_IsEnabled((uint8_t)(ci + 1))) continue;   /* 该通道未使能 */
@@ -426,10 +427,16 @@ void Mo_Time_Callback_DM(void)
             if (m->p_max <= 0.0f || m->v_max <= 0.0f || m->t_max <= 0.0f) continue; /* 量程未标定 */
 
             /* 链路监视：100ms 内没有 ERR=1 反馈 -> 补发一次使能；
-             * 再超时仍无 ERR=1 -> 置失效标志（锁存）。 */
+             * 再超时仍无 ERR=1 -> 置失效标志。
+             * 失效后连续收到 2 帧 ERR=1 -> 清除该电机 link_fault，恢复正常控制。 */
             if (!m->link_started) {
                 m->link_started = 1U;
                 m->last_en_fb_tick = now;
+            }
+            if (m->link_fault && m->err1_streak >= DM_RECOVERY_ERR1_FRAMES) {
+                m->link_fault = 0U;
+                m->link_retry_sent = 0U;
+                m->err1_streak = 0U;
             }
             if (!m->link_fault) {
                 if ((uint32_t)(now - m->last_en_fb_tick) >= DM_LINK_TIMEOUT_MS) {
@@ -439,9 +446,12 @@ void Mo_Time_Callback_DM(void)
                         m->last_en_fb_tick = now;
                     } else {
                         m->link_fault = 1U;
-                        g_dm_motor_fault = 1U;
+                        m->err1_streak = 0U;
                     }
                 }
+            }
+            if (m->link_fault) {
+                any_fault = 1U;
             }
 
             if (!m->fb_valid) {
@@ -479,4 +489,7 @@ void Mo_Time_Callback_DM(void)
             }
         }
     }
+
+    /* 任一电机仍失效，全局标志保持；全部恢复后自动清报警。 */
+    g_dm_motor_fault = any_fault;
 }

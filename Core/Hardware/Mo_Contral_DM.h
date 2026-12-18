@@ -112,7 +112,8 @@ typedef struct  {
     volatile uint32_t last_en_fb_tick;  /* 最近一次 ERR=1 反馈时刻 */
     uint8_t  link_started;              /* 链路计时已启动 */
     volatile uint8_t link_retry_sent;   /* 本次失联已经补发过一次使能 */
-    volatile uint8_t link_fault;        /* 电机失效标志（锁存） */
+    volatile uint8_t link_fault;        /* 电机失效标志（连续两帧 ERR=1 可恢复） */
+    volatile uint8_t err1_streak;       /* link_fault 期间连续 ERR=1 帧数 */
 } DM_Mo_Data;
 
 /* 1E / 2E 两套协议实例（定义在 Mo_Contral_DM.c） */
@@ -122,7 +123,7 @@ extern const DM_Protocol_t DM_Protocol_2E;
 /* 全部电机状态（定义在 Mo_Contral_DM.c） */
 extern DM_Mo_Data Mo_Setting[3][8];
 
-/* 任一 DM 电机失效（置位后锁存，供任务层报警） */
+/* 任一 DM 电机失效（由周期回调按各电机 link_fault 汇总，供任务层报警） */
 extern volatile uint8_t g_dm_motor_fault;
 
 /* 按编码器类型索引协议，未知类型按 2E 返回 */
@@ -179,8 +180,10 @@ void DM_Set_CtrlMode(uint8_t id, uint8_t mode, uint8_t can_ch);
 float DM_Pos_MultiTurn_Deg(uint8_t id, uint8_t can_ch);
 
 /* DM 反馈超时：控制周期 20ms，连续 5 个周期没有 ERR=1 反馈即认为失联，
- * 补发一次使能后再等一个窗口，仍无已使能反馈就置失效标志。 */
+ * 补发一次使能后再等一个窗口，仍无已使能反馈就置失效标志。
+ * 失效后连续收到 2 帧 ERR=1（使能确认）才清除该电机的 link_fault。 */
 #define DM_LINK_TIMEOUT_MS 100U
+#define DM_RECOVERY_ERR1_FRAMES 2U
 
 /* ---------------- 周期任务 ---------------- */
 
